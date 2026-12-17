@@ -1,4 +1,6 @@
-# Olist Multi-Source E-Commerce Data Platform — Microsoft Fabric
+# Olist E-Commerce Data Pipeline — Microsoft Fabric
+
+Multi-source data engineering pipeline: Olist e-commerce + marketing funnel + IBGE IPCA + Nager.Date public holidays.
 
 An end-to-end data engineering portfolio project that ingests a relational e-commerce dataset from a simulated operational database, enriches it with official external sources, and models it through a Bronze → Silver → Gold medallion architecture in Microsoft Fabric.
 
@@ -97,7 +99,7 @@ All four sources were tested for row-level matches against the Olist tables.
 ## Repository structure
 
 ```text
-olist-fabric-ecommerce-platform/
+olist-ecommerce-fabric-pipeline/
 ├── notebooks/
 │   ├── 00_simulate_source.ipynb          # replay Olist into RDS month by month
 │   ├── 01_bronze_olist_extract.ipynb     # watermark extraction RDS → Bronze
