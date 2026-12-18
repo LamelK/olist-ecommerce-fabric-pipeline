@@ -74,6 +74,29 @@ This is an approximation of historical source availability, not Olist's actual d
 
 ---
 
+## Local operations engine (MVP)
+
+The monthly replay is tested locally before Azure, using only the Python standard library:
+
+- **Raw CSVs** = `olist__data/` (the downloaded Olist files)
+- **Blob storage** = `data/blob/olist-raw/` — `python local/upload_csvs.py` copies every CSV there
+- **Operational database** = `data/local_operational.db` (SQLite)
+
+```bash
+python local/run_batch_load.py --cutoff 2017-06-30   # first load (~6 months of orders)
+python local/run_batch_load.py                       # next month: 2017-07-31, then 2017-08-31 ...
+```
+
+Each run rebuilds the as-of state for the cutoff and writes only the differences. Counts per run are recorded in `load_runs`; re-running a cutoff writes 0 rows.
+
+Schema and ERD: [docs/local-db-schema.md](docs/local-db-schema.md)
+
+- **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available). The marketing funnel's `won_date` is not loaded into the operational DB.
+- **Trade-off:** simulation, not real-time — rows change only when their real timestamp falls inside the batch's month. Cancelled/unavailable orders have no cancel timestamp; `final_status` keeps the original Olist status.
+- **Not loaded:** `olist_geolocation_dataset.csv` is copied to blob but not mapped (no order timestamp; lookup data for Bronze/Silver).
+
+---
+
 ## Incremental ingestion
 
 Control table fields: `pipeline_name`, `last_successful_cutoff`, `current_run_cutoff`, `run_status`, `records_extracted`, `records_inserted`, `records_updated`, `run_started_at`, `run_completed_at`.
@@ -133,6 +156,9 @@ olist-ecommerce-fabric-pipeline/
 ├── sql/
 │   ├── control_tables.sql
 │   └── data_quality_checks.sql
+├── local/
+│   ├── upload_csvs.py                    # copy CSVs to local "blob storage" (data/blob/olist-raw/)
+│   └── run_batch_load.py                 # monthly as-of loads: CSV -> local SQLite operational DB
 ├── docs/
 │   └── source-matching-validation.md
 ├── architecture/
