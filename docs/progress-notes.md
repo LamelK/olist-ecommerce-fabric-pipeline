@@ -11,8 +11,9 @@ no repo bloat, ask before adding files).
 - Azure: resource group `rg-olist-ecommerce-ops`, South Africa North. Storage `olistdata`, Postgres `olist-source-db`, Function App `olist-operations-engine`. All running and loaded through 2017-11-30.
 - Azure PostgreSQL is the "external source" that the Fabric pipeline will read from.
 - Local `data/.env` exists (gitignored) with the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`.
-- The user has a **Fabric trial** (registered with an Azure-created user). Not used yet. Fabric work has not started: no workspace, no lakehouse, no notebooks yet.
-- First Fabric step: create a Fabric workspace + lakehouse and connect to Azure PostgreSQL `olist-source-db` (see "Next steps" below).
+- The user has a **Fabric trial** (registered with an Azure-created user).
+- Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
+- Fabric ingestion is in progress: pipeline `pl_olist_ingest` (Data pipeline, not Copy job) with a ForEach over table names and a Copy activity inside. Not run yet. Next: finish the Destination tab (folder path with cutoff), then Silver and Gold notebooks.
 
 ## Scope
 
@@ -107,11 +108,31 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 - PR link to merge `dev` into `main`: https://github.com/LamelK/olist-ecommerce-fabric-pipeline/compare/main...dev (not opened yet).
 - `data/`, `olist__data/`, `.venv` and `.env` are gitignored and stay local.
 
-## Next steps (Fabric phase) - not started yet
+## Fabric phase - in progress
 
-Thinking / plan agreed so far:
+Where we are in the portal (2026-12-19, end of day):
 
-1. Fabric workspace + lakehouse. The user has a Fabric trial (check trial status: Account manager -> Trial status). Pick the region closest to the Azure resources (South Africa North if offered, else the nearest).
+- Workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created.
+- A PostgreSQL connection to `olist-source-db` was made (SSL = Require).
+- Pipeline `pl_olist_ingest` exists with a ForEach over table names and a Copy activity inside. Not run yet.
+- Next: finish the Copy activity **Destination** tab (folder path with the cutoff date), run a test for one table, then build Silver and Gold notebooks.
+- Fabric items live in Fabric, not in git. Nothing in the repo code changed in this session (docs only).
+- The Postgres password was visible in the editor selection and chat on 2026-12-19. Consider resetting it (Postgres -> Reset password), then update `data/.env` and the Function App setting. Never write it in notes or notebooks.
+- Stop the Copy job wizard (Get data -> Copy job): it cannot make our monthly Bronze partitions (see "Fabric lessons" below).
+
+Fabric lessons from this session:
+
+- **Copy job vs pipeline.** A Copy job can pick many tables, with Read method (Full or Incremental), Write method (Append, Overwrite, Merge, SCD2) and key columns. But it has no cutoff parameter and no per-month folder, so it cannot make our Bronze partitions. Use a **Data pipeline** with a Copy activity instead.
+- **One Copy activity copies one table.** For 8 tables, 8 activities is fine, but the **standard** is one Copy activity inside a **ForEach** loop over a table list (or a metadata table for hundreds of tables). The loop's current table is `item()`.
+- **Partitioning in a pipeline** is done with a dynamic folder path in the Destination tab, e.g. `bronze/@{item()}/cutoff=@{pipeline().parameters.current_cutoff}/`. Source must be in **Query** mode to use the `updated_at` filter: `SELECT * FROM @{item()} WHERE updated_at > '@{pipeline().parameters.previous_cutoff}' AND updated_at <= '@{pipeline().parameters.current_cutoff}'`.
+- **Fabric has a PostgreSQL connector**, but not as "Azure SQL Database" (that is SQL Server, a different engine). Look for Azure Database for PostgreSQL / PostgreSQL.
+- **The pipeline alone cannot do everything.** Watermark and run log (control table), Silver clean/dedupe, and Gold Delta MERGE need notebooks (PySpark) or SQL, called by the pipeline. That is normal Fabric practice.
+- **Not every table has `updated_at`.** `category_translations` is a lookup and never changes: load it as a full copy. `load_runs` is the ops audit table, not business data: leave it out of Bronze. `information_schema`, `pg_catalog` and `pg_toast` are PostgreSQL system schemas: never copy them.
+- **Key columns if Merge is ever used** (e.g. in a Gold notebook): `orders.order_id`, `customers.customer_id`, `sellers.seller_id`, `products.product_id`, `category_translations.category_name`; two columns for `order_items` (`order_id` + `order_item_id`), `order_payments` (`order_id` + `payment_sequential`), `order_reviews` (`review_id` + `order_id`).
+
+Original plan agreed so far:
+
+1. Fabric workspace + lakehouse. Done. Region: nearest to the Azure resources (South Africa North if offered, else the nearest).
 2. Bronze: connect to Azure PostgreSQL `olist-source-db` as the external source.
    - Tables in source: customers, sellers, products, category_translations, orders, order_items, order_payments, order_reviews, load_runs (schema: docs/local-db-schema.md).
    - Incremental rule: `updated_at > previous_cutoff AND updated_at <= current_cutoff`.
@@ -134,6 +155,8 @@ Expected effort: the data is small (about 40k orders), so Fabric jobs will be fa
 - Local run says timeout / cannot connect to Postgres: the home IP probably changed. Add the current IP in Postgres -> Networking -> Firewall rules.
 - Function Test/Run gives 403: Functions admin isolation is back On. Set it to Off in Function App -> Configuration -> General settings.
 - Portal Functions page times out or deploy says "Failed to get status of deployment": check the storage account networking is still "Enable from all networks" (Function reads its code package from blob with its own identity).
+- Fabric source asks for a table only: switch the source to **Query** mode to use the `updated_at` filter.
+- Fabric cannot reach PostgreSQL: check Postgres -> Networking -> Firewall rules (Azure services allowance and the client IP).
 
 ## Useful commands (PowerShell, from project root)
 
