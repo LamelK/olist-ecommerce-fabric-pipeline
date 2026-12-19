@@ -24,6 +24,14 @@ usually starts from an operational database, a system that is always the
 
 **What we do about it.** We cannot wait for a live shop, so we simulate one:
 
+> **Why monthly, not real time.** In a real shop the database changes every
+> second: orders are placed, paid, shipped and delivered whenever it happens.
+> We cannot rebuild that exact day-to-day activity from a static export. So the
+> simulation moves in **monthly increments**: each run shows the database as it
+> looked at the end of that month. A change appears in the month where its real
+> timestamp falls. It is a close approximation of a live source, not a true
+> real-time feed.
+
 1. **Operations engine (Azure).** Reads the CSV files from Azure Blob storage
    and rebuilds the operational database on Azure PostgreSQL as it would have
    looked on a chosen date (the cutoff date), using the real timestamps in
@@ -95,7 +103,9 @@ Secrets are never committed: locally they live in `data/.env` (gitignored); in A
 
 ## Source simulation: as-of snapshots
 
-Olist is a static historical export, so the PostgreSQL source is rebuilt as the marketplace would have looked on a cut-off date **D**, using only real timestamps:
+Olist is a static historical export, so the PostgreSQL source is rebuilt as the marketplace would have looked on a cut-off date **D**, using only real timestamps.
+
+**Monthly, not real time.** A real operational database changes day by day. Exact day-to-day activity cannot be rebuilt from a static export, so the engine moves in monthly steps: every cutoff is the last day of a month, and the database is rebuilt as it would have looked on that day. A change shows up in the month where its real timestamp falls. For example, an order purchased in June and delivered in July is inserted by the June run (status approved/shipped), then updated to delivered by the July run.
 
 - An order exists at D if `order_purchase_timestamp <= D`.
 - Status at D follows the milestone hierarchy: **delivered** (customer delivery date ≤ D) → **shipped** (carrier date ≤ D) → **approved** (approval date ≤ D) → **created**.
