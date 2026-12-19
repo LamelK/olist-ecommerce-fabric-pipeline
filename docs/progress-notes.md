@@ -13,7 +13,8 @@ no repo bloat, ask before adding files).
 - Local `data/.env` exists (gitignored) with the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`.
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
-- Fabric ingestion is in progress: pipeline `pl_olist_ingest` (Data pipeline, not Copy job) with a ForEach over table names and a Copy activity inside. Not run yet. Next: finish the Destination tab (folder path with cutoff), then Silver and Gold notebooks.
+- Fabric pipeline `pl_olist_ingest` ran **green** on 2026-12-19 and loaded Bronze files for cutoff 2017-11-30: 8 table folders of Parquet under `olist_lakehouse/Files/bronze/cutoff=2017-11-30/<table>/`.
+- Next: (1) confirm the second run did not duplicate files (one file per table folder, about 9,100 rows for `orders`), (2) register Bronze as Delta tables so the SQL endpoint can read it, (3) Silver, then Gold.
 
 ## Scope
 
@@ -110,24 +111,46 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 
 ## Fabric phase - in progress
 
-Where we are in the portal (2026-12-19, end of day):
+Where we are in Fabric (end of 2026-12-19):
 
-- Workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created.
-- A PostgreSQL connection to `olist-source-db` was made (SSL = Require).
-- Pipeline `pl_olist_ingest` exists with a ForEach over table names and a Copy activity inside. Not run yet.
-- Next: finish the Copy activity **Destination** tab (folder path with the cutoff date), run a test for one table, then build Silver and Gold notebooks.
-- Fabric items live in Fabric, not in git. Nothing in the repo code changed in this session (docs only).
-- The Postgres password was visible in the editor selection and chat on 2026-12-19. Consider resetting it (Postgres -> Reset password), then update `data/.env` and the Function App setting. Never write it in notes or notebooks.
-- Stop the Copy job wizard (Get data -> Copy job): it cannot make our monthly Bronze partitions (see "Fabric lessons" below).
+**Built in the workspace `olist-ecommerce-fabric`:**
+
+- Lakehouse `olist_lakehouse`. PostgreSQL connection to `olist-source-db` (SSL = Require).
+- Pipeline `pl_olist_ingest`:
+  - Pipeline parameters: `previous_cutoff` = `2017-10-31`, `current_cutoff` = `2017-11-30`, `table_names` = 7 tables with `updated_at`.
+  - `LookupConfig` activity reads the `load_config` Delta table (8 rows: `table_name`, `load_type`, `filter_column`). It exists but the loop does **not** use it yet (see below).
+  - `ForEachTable` loops over `@pipeline().parameters.table_names`, sequential, and contains `CopyTable`.
+  - `CopyTable` (inside the loop): source in **Query** mode:
+    `SELECT * FROM @{item()} WHERE updated_at > '@{pipeline().parameters.previous_cutoff}' AND updated_at <= '@{pipeline().parameters.current_cutoff}'`
+    Destination: Root folder **Files**, folder path `bronze/cutoff=@{pipeline().parameters.current_cutoff}/@{item()}`, file `@{item()}.parquet`, Parquet, Overwrite.
+  - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM public.category_translations`, same folder style under `category_translations`, full copy, Overwrite.
+  - **The pipeline ran green** and copied cutoff 2017-11-30 into `Files/bronze/cutoff=2017-11-30/<table>/`.
+  - The first run failed on `category_translations` with `42703: column "updated_at" does not exist` (it was in `table_names`). Fix was to take it out of the loop and copy it separately.
+- Notebook `setup_load_config` created and ran: writes the `load_config` Delta table to `Tables` (8 rows).
+- SQL analytics endpoint of the lakehouse works (it is the T-SQL query engine of the lakehouse). It only sees registered tables: `load_config`, not the Bronze Parquet folders.
+
+**Next time (in order):**
+
+1. Check the second run did not duplicate files: open `Files/bronze/cutoff=2017-11-30/orders/`. Expect **one** file, about 9,100 rows (7,544 new + 1,560 updated). Same one file per table folder. Then check `category_translations` (71 rows).
+2. Querying Bronze: a Spark notebook is the only way to read the raw Parquet now. The SQL endpoint needs Delta tables. Next step: register Bronze as Delta tables, e.g. in a notebook:
+   `spark.read.parquet("Files/bronze/cutoff=2017-11-30/<table>").write.mode("overwrite").format("delta").saveAsTable("bronze_<table>")`
+   (add `cutoff_date` as a column if we want all cutoffs in one table: read `Files/bronze/cutoff=*/<table>` and use Spark partition discovery). Then `SELECT * FROM bronze_orders` works in SQL.
+3. The metadata table `load_config` is built but not wired in. The simple version won (the user found the Lookup + If Condition + metadata route too tedious for tonight). To finish metadata-driven later: set `ForEachTable` Items to `@activity('LookupConfig').output.value`, use `item().table_name` / `item().load_type`, add an **If Condition** inside the loop (`incremental` -> filtered copy, `full` -> `SELECT *`). The metadata table is ready for that.
+4. Watermark / run log (control table), Silver notebook (clean + dedupe + DQ checks from `docs/source-matching-validation.md` section 4), Gold star schema with Delta MERGE by `order_id`, external sources (IPCA, holidays), Power BI.
+5. Fabric capacity: a trial has a very small Spark pool. First notebook run gave **HTTP 430 TooManyRequestsForCapacity**. Cancelling a stuck job in Monitoring hub and waiting a minute, then Run again, fixed it. Copy activities do not use Spark.
+6. The Postgres password was visible in the editor selection and chat on 2026-12-19. Consider resetting it (Postgres -> Reset password), then update `data/.env` and the Function App setting. Never write it in notes or notebooks.
+7. Fabric items live in Fabric, not in git. Repo changes so far are docs only.
 
 Fabric lessons from this session:
 
 - **Copy job vs pipeline.** A Copy job can pick many tables, with Read method (Full or Incremental), Write method (Append, Overwrite, Merge, SCD2) and key columns. But it has no cutoff parameter and no per-month folder, so it cannot make our Bronze partitions. Use a **Data pipeline** with a Copy activity instead.
-- **One Copy activity copies one table.** For 8 tables, 8 activities is fine, but the **standard** is one Copy activity inside a **ForEach** loop over a table list (or a metadata table for hundreds of tables). The loop's current table is `item()`.
-- **Partitioning in a pipeline** is done with a dynamic folder path in the Destination tab, e.g. `bronze/@{item()}/cutoff=@{pipeline().parameters.current_cutoff}/`. Source must be in **Query** mode to use the `updated_at` filter: `SELECT * FROM @{item()} WHERE updated_at > '@{pipeline().parameters.previous_cutoff}' AND updated_at <= '@{pipeline().parameters.current_cutoff}'`.
-- **Fabric has a PostgreSQL connector**, but not as "Azure SQL Database" (that is SQL Server, a different engine). Look for Azure Database for PostgreSQL / PostgreSQL.
+- **One Copy activity copies one table.** For 8 tables, 8 activities is fine, but the **standard** is one Copy activity inside a **ForEach** loop over a table list (or a metadata table for hundreds of tables). The loop's current row is `item()` (for a list of names) or `item().table_name` (for a list of rows from a lookup).
+- **Partitioning in a pipeline** is done with a dynamic folder path in the Destination tab. Source must be in **Query** mode to use the `updated_at` filter. Folder path: `bronze/cutoff=@{pipeline().parameters.current_cutoff}/@{item()}` (cutoff first, then table, so each month is one folder with all tables).
+- **Fabric has a PostgreSQL connector**, but not as "Azure SQL Database" (that is SQL Server, a different engine). Look for Azure Database for PostgreSQL / PostgreSQL. The source picker in a Copy activity allows only **one table** (or one query). The Copy job wizard is the one that lets you pick many tables.
+- **Cutoffs are parameters, not hardcoded.** Default values only let you press Run. A schedule or later control table passes new dates. Nothing inside the SQL text is hardcoded.
+- **Bronze = Parquet files in `Files`, not Delta tables.** The SQL analytics endpoint only reads registered (Delta) tables and views, not raw Parquet in `Files` (unlike Athena over S3). To query Bronze with SQL we must register it as Delta tables; Spark notebooks can read the Parquet directly.
 - **The pipeline alone cannot do everything.** Watermark and run log (control table), Silver clean/dedupe, and Gold Delta MERGE need notebooks (PySpark) or SQL, called by the pipeline. That is normal Fabric practice.
-- **Not every table has `updated_at`.** `category_translations` is a lookup and never changes: load it as a full copy. `load_runs` is the ops audit table, not business data: leave it out of Bronze. `information_schema`, `pg_catalog` and `pg_toast` are PostgreSQL system schemas: never copy them.
+- **Not every table has `updated_at`.** `category_translations` is a lookup (2 columns, about 71 rows) and never changes: load it as a full copy. `load_runs` is the ops audit table, not business data: leave it out of Bronze. `information_schema`, `pg_catalog` and `pg_toast` are PostgreSQL system schemas: never copy them. We chose **not** to change the source schema for this.
 - **Key columns if Merge is ever used** (e.g. in a Gold notebook): `orders.order_id`, `customers.customer_id`, `sellers.seller_id`, `products.product_id`, `category_translations.category_name`; two columns for `order_items` (`order_id` + `order_item_id`), `order_payments` (`order_id` + `payment_sequential`), `order_reviews` (`review_id` + `order_id`).
 
 Original plan agreed so far:
@@ -157,6 +180,9 @@ Expected effort: the data is small (about 40k orders), so Fabric jobs will be fa
 - Portal Functions page times out or deploy says "Failed to get status of deployment": check the storage account networking is still "Enable from all networks" (Function reads its code package from blob with its own identity).
 - Fabric source asks for a table only: switch the source to **Query** mode to use the `updated_at` filter.
 - Fabric cannot reach PostgreSQL: check Postgres -> Networking -> Firewall rules (Azure services allowance and the client IP).
+- Notebook says `TooManyRequestsForCapacity` (HTTP 430): trial Spark pool busy. Cancel a stuck job in Monitoring hub, wait a minute, Run again.
+- `column "updated_at" does not exist` on the copy: `category_translations` is in the loop list. It has no `updated_at`; it is copied by `CopyCategoryTranslations`.
+- Spark `Py4JJavaError ... awaitResult` when reading Parquet: the message is cut off, look at the lines after `awaitResult` (usually path not found) or list the folder with `notebookutils.fs.ls("Files/bronze/cutoff=2017-11-30/orders")`.
 
 ## Useful commands (PowerShell, from project root)
 

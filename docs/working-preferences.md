@@ -37,5 +37,5 @@ How we agree to work on this project. Keep these rules in mind in every session.
 ## Current state (updated 2026-12-19)
 - Operations engine done and live on Azure: Blob `olistdata/olist-raw` -> Azure Function `olist-operations-engine` (timer `0 0 0 1 * *`) -> Azure PostgreSQL `olist-source-db`.
 - Loaded through 2017-11-30 (39,757 orders). Next: the Fabric layer (Bronze, Silver, Gold).
-- Fabric: workspace `olist-ecommerce-fabric`, lakehouse `olist_lakehouse` created (trial). Pipeline `pl_olist_ingest` started, not run yet.
+- Fabric: workspace `olist-ecommerce-fabric`, lakehouse `olist_lakehouse` (trial). Pipeline `pl_olist_ingest` ran green: Bronze Parquet files for cutoff 2017-11-30 under `Files/bronze/cutoff=2017-11-30/<table>/` (8 tables). Next: register Bronze as Delta tables, then Silver.
 - Full details and next steps: `docs/progress-notes.md`.
