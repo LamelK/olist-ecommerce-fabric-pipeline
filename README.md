@@ -1,6 +1,9 @@
 # Olist E-Commerce Data Pipeline (Microsoft Fabric)
 
-An end-to-end data engineering portfolio project that simulates an operational source system from a historical e-commerce export, incrementally ingests it into a Microsoft Fabric lakehouse, enriches it with external sources, and models it as a star schema for Power BI.
+This is an end-to-end data engineering portfolio project. It takes a historical
+e-commerce export and turns it into a proper data pipeline: a simulated live
+source database, monthly incremental loads, a Fabric lakehouse
+(Bronze -> Silver -> Gold), and a Power BI report on top.
 
 > **Status:** Source validation complete. The operations engine is live on Azure (Blob -> Azure Function -> Azure PostgreSQL) and loaded through 2017-11-30. The Fabric layer (Bronze -> Silver -> Gold) is next.
 
@@ -8,14 +11,46 @@ An end-to-end data engineering portfolio project that simulates an operational s
 
 ## Overview
 
-The central business dataset is the **Olist Brazilian E-Commerce** dataset (a historical export of a marketplace's operational database, Sep 2016 – Oct 2018). The project rebuilds the operational database **as it would have looked on a given cut-off date** using the real order timestamps, then ingests the month-to-month changes incrementally through a Bronze → Silver → Gold medallion architecture.
+**The data.** Olist is a Brazilian online shopping mall (a marketplace). Shops
+(sellers) sell products to customers through Olist. Kaggle published a
+historical export of the mall's records: orders, order items, payments,
+reviews, products, sellers, customers, geolocation and product categories. It
+covers September 2016 to October 2018 and has about 99,000 orders.
 
-**Business questions:**
+**The problem.** That export is a static file. It shows the final state of
+every order, not how the records changed over time. A real data pipeline
+usually starts from an operational database, a system that is always the
+"current state" of the business and changes every day.
+
+**What we do about it.** We cannot wait for a live shop, so we simulate one:
+
+1. **Operations engine (Azure).** Reads the CSV files from Azure Blob storage
+   and rebuilds the operational database on Azure PostgreSQL as it would have
+   looked on a chosen date (the cutoff date), using the real timestamps in
+   the records. It starts with a baseline: everything up to 30 June 2017
+   (about 6 months of orders). After that it moves forward one month at a
+   time. Each monthly run inserts new rows (new orders) and updates changed
+   rows in place (for example an order that moved from shipped to delivered).
+   The database holds only the current state, just like a real shop database.
+   The engine runs as an Azure Function on a monthly timer.
+2. **Incremental extraction (Fabric).** Each month the Fabric pipeline reads
+   what changed in PostgreSQL since the previous month
+   (`updated_at > previous_cutoff AND updated_at <= current_cutoff`) and
+   lands it in the lakehouse **Bronze** layer. The operational database
+   overwrites rows, so Bronze is where history is kept: every extract adds a
+   new snapshot (partition) with all past changes.
+3. **Silver and Gold (Fabric).** Silver cleans and validates the data. Gold
+   models it as a star schema that is ready for reporting.
+4. **Two extra sources (for business context).** Brazil's monthly inflation
+   index (IBGE IPCA) and Brazilian national public holidays (Nager.Date API).
+   They are loaded straight to Bronze, because they do not depend on the
+   monthly replay. They let us compare nominal vs inflation adjusted sales,
+   and check how orders behave around public holidays.
+
+**The end result.** A Power BI report on the Gold layer that answers:
 
 - How did nominal vs inflation-adjusted sales change over time?
 - Do order volumes and delivery performance differ around national public holidays?
-- Which marketing lead origins are associated with sellers who later sold on the marketplace?
-- How do seller characteristics and marketplace activity differ across acquired seller groups?
 
 ---
 
@@ -39,7 +74,7 @@ Fabric Lakehouse (Delta tables)
 Power BI
 
 Independent of the Olist replay (loaded directly to Bronze):
-   Marketing Funnel CSVs · IBGE IPCA API · Nager.Date API
+   IBGE IPCA API (inflation) · Nager.Date API (public holidays)
 ```
 
 | Component | Role |
@@ -51,6 +86,7 @@ Independent of the Olist replay (loaded directly to Bronze):
 | Fabric Copy Activity | Incremental extraction from PostgreSQL (Fabric phase) |
 | Fabric Lakehouse | Bronze, Silver, Gold (Delta) |
 | Delta MERGE | Gold upserts by `order_id` |
+| External sources: IBGE IPCA API, Nager.Date API | Loaded directly to Bronze, independent of the monthly replay |
 | Power BI | Reporting |
 
 Secrets are never committed: locally they live in `data/.env` (gitignored); in Azure they live in the Function App application settings (Key Vault in production).
@@ -122,7 +158,7 @@ Each run rebuilds the as-of state for the cutoff and writes only the differences
 
 Schema and ERD: [docs/local-db-schema.md](docs/local-db-schema.md)
 
-- **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available). The marketing funnel's `won_date` is not loaded into the operational DB.
+- **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available).
 - **Trade-off:** simulation, not real-time. Rows change only when their real timestamp falls inside the batch's month. Cancelled/unavailable orders have no cancel timestamp; `final_status` keeps the original Olist status.
 - **Not loaded:** `olist_geolocation_dataset.csv` is copied to blob but not mapped (no order timestamp; lookup data for Bronze/Silver).
 - **Storage firewall note:** the storage account `olistdata` allows public network access from all networks. The container is still private, needs the key and only accepts TLS. With "selected networks + my IP" the Function could not read its own deployment package, and the Functions list in the portal timed out. Production hardening would be Function VNet integration plus private endpoints.
@@ -147,11 +183,10 @@ Control table fields: `pipeline_name`, `last_successful_cutoff`, `current_run_cu
 | # | Source | Type | Join key | Link |
 |---|---|---|---|---|
 | 1 | **Olist E-Commerce** (9 CSVs) | Relational tables, simulated operational DB | internal PK/FK (`order_id`, `product_id`, `seller_id`, `customer_id`) | https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce |
-| 2 | **Olist Marketing Funnel** (2 CSVs) | Relational tables | `seller_id` → Olist sellers; `mql_id` within funnel | https://www.kaggle.com/datasets/olistbr/marketing-funnel-olist |
-| 3 | **IBGE IPCA** (SIDRA table 1737, variable 2266) | REST API, monthly | year-month → order date | https://sidra.ibge.gov.br/tabela/1737 |
-| 4 | **Nager.Date** | REST API, yearly | country + calendar date | https://date.nager.at/ |
+| 2 | **IBGE IPCA** (SIDRA table 1737, variable 2266) | REST API, monthly | year-month → order date | https://sidra.ibge.gov.br/tabela/1737 |
+| 3 | **Nager.Date** | REST API, yearly | country + calendar date | https://date.nager.at/ |
 
-Sources 2–4 are independent of the Olist monthly replay and loaded directly to Bronze.
+Sources 2 and 3 are independent of the Olist monthly replay and loaded directly to Bronze.
 
 ---
 
@@ -159,15 +194,12 @@ Sources 2–4 are independent of the Olist monthly replay and loaded directly to
 
 | Join | Result |
 |---|---|
-| Marketing closed deals → Olist sellers (`seller_id`) | **380 / 842 (45.1%)** match; 462 match nothing. Matched sellers = 12.3% of the 3,095 Olist sellers; all 380 signed before their first sale (100% temporal coherence) |
-| Marketing MQL → closed deals (`mql_id`) | 842 / 842 (100%); 8,000 MQLs → 842 deals = 10.5% conversion |
 | IBGE IPCA → order months | 25 / 25 covered (100%); 26 months fetched, 0 nulls |
 | Nager.Date → order dates | 100% date coverage; **2,029 orders (2.04%)** on national public holidays after filtering to `global == true` AND `types` contains `Public` (excludes Carnival and the São Paulo-only 9 July holiday) |
 | Olist internal keys | 99,441 unique `order_id`; 0 orphan order items; 3,095 sellers all have sales |
 
 **Coverage notes:**
 
-- The marketing-funnel match is a **partial join**: seller-acquisition analysis is scoped to the **380 matched sellers** only; unmatched sellers are preserved, never manufactured.
 - Olist's usable mass for trend analysis is **Jan 2017 → Aug 2018** (Nov 2016 has zero orders; boundary months have 0–4 orders).
 - Olist is historical data (2016–2018), not live transactions.
 
@@ -213,7 +245,7 @@ Fabric phase folders (notebooks, sql, architecture, screenshots) are added when 
 - [ ] Silver transformations + data-quality checks
 - [ ] Gold star-schema model with Delta MERGE
 - [ ] Fabric Data Factory orchestration + run logging
-- [ ] Integrate marketing funnel, IBGE IPCA, Nager.Date
+- [ ] Integrate IBGE IPCA and Nager.Date
 - [ ] Power BI report
 - [ ] Architecture diagram, screenshots and walkthrough
 
@@ -222,7 +254,6 @@ Fabric phase folders (notebooks, sql, architecture, screenshots) are added when 
 ## Important modelling considerations
 
 - Define the grain of every fact table before joining: order items are item-per-order grain; payments and reviews can be many-per-order. Facts stay separate; dimensions are shared, so there is no fan-out and no duplicated revenue.
-- The marketing funnel is its own fact linked to `DimSeller`, never inner-joined onto orders.
 - IPCA and holiday flags are joined through `DimDate` (month / date grain).
 - Inflation-adjusted sales are an estimate using the national IPCA index with a documented base month. They are not a measure of individual purchasing power.
 - Never modify original source data merely to make it appear clean. Preserve raw values, identify anomalies, document exclusions.
@@ -233,6 +264,5 @@ Fabric phase folders (notebooks, sql, architecture, screenshots) are added when 
 ## Data attribution
 
 - Olist Brazilian E-Commerce dataset - Olist (Kaggle)
-- Olist Marketing Funnel dataset - Olist (Kaggle)
 - IPCA - Instituto Brasileiro de Geografia e Estatística (IBGE), SIDRA
 - Public holidays - Nager.Date (https://date.nager.at/)

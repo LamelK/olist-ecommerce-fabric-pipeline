@@ -2,6 +2,11 @@
 
 Read this first when continuing the work.
 
+## Scope
+
+In scope: Olist E-Commerce (the 9 CSV files), IBGE IPCA (monthly inflation), Nager.Date (public holidays). Nothing else.
+On 2026-12-19 the main README and the validation doc were cleaned to match this scope.
+
 ## What is done
 
 The operations engine is built and running on Azure. It is the simulated external operational database for the Fabric layer.
@@ -80,7 +85,7 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 1. Fabric: connect to Azure PostgreSQL `olist-source-db` as the external source.
 2. Bronze: incremental extract `updated_at > previous_cutoff AND updated_at <= current_cutoff` per cutoff. Bronze keeps history: every extract is a new partition/snapshot, so all historical changes are kept there even though the operational DB overwrites rows.
 3. Silver: clean, validate, data quality checks. Gold: star schema with Delta MERGE by `order_id`.
-4. External sources straight to Bronze: marketing funnel CSVs (2), IBGE IPCA API, Nager.Date holidays.
+4. External sources straight to Bronze: IBGE IPCA API and Nager.Date holidays.
 5. Fabric Data Factory: orchestration per cutoff, watermark control table, run logging.
 6. Power BI report, architecture diagram, screenshots and walkthrough.
 7. Optional later: budget alert on the subscription; delete `rg-olist-ecommerce-ops` when the demo is over; re-enable admin isolation.
