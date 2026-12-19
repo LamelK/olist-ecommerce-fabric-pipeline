@@ -14,6 +14,10 @@ How we agree to work on this project. Keep these rules in mind in every session.
 - Do not use em dashes in documents or replies.
 - Keep answers short and concrete.
 
+## Working with the user
+- The user clicks through the Azure portal themselves. Do not drive their browser or apps; tell them what to click and let them report back.
+- Explain one step at a time. When they say they are confused, slow down and use a simple analogy.
+
 ## Packages
 - Install only what a script actually needs. Currently: `pg8000` (PostgreSQL driver), `azure-functions`, `azure-storage-blob`.
 - Local SQLite mode uses only the Python standard library.

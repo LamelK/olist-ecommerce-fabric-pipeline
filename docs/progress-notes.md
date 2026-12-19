@@ -1,6 +1,18 @@
 # Progress notes - where we are (updated 2026-12-19)
 
-Read this first when continuing the work.
+Read this first when continuing the work in a new chat. Then read [README.md](../README.md) and
+[working-preferences.md](working-preferences.md) (working rules: simple English, no em dashes,
+no repo bloat, ask before adding files).
+
+## How to continue in a new chat (short version)
+
+- We finished the **operations engine** phase on 2026-12-19. The next phase is **Fabric**.
+- GitHub branch `dev` is up to date. The repo has no local changes.
+- Azure: resource group `rg-olist-ecommerce-ops`, South Africa North. Storage `olistdata`, Postgres `olist-source-db`, Function App `olist-operations-engine`. All running and loaded through 2017-11-30.
+- Azure PostgreSQL is the "external source" that the Fabric pipeline will read from.
+- Local `data/.env` exists (gitignored) with the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`.
+- The user has a **Fabric trial** (registered with an Azure-created user). Not used yet. Fabric work has not started: no workspace, no lakehouse, no notebooks yet.
+- First Fabric step: create a Fabric workspace + lakehouse and connect to Azure PostgreSQL `olist-source-db` (see "Next steps" below).
 
 ## Scope
 
@@ -75,20 +87,53 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 7. App settings on Azure are environment variables; the local `data/.env` file does not exist there. `run_batch_load.py` reads environment variables first, `data/.env` second.
 8. When querying from VS Code PostgreSQL extension: SSL Mode must be Require and the database must be `olist-source-db` (not `postgres`). Without SSL Azure returns a `no pg_hba.conf entry ... no encryption` error.
 
+## Local environment (the PC)
+
+- Windows, Python 3.14 (`python`). Installed Python packages: `pg8000` 1.31.8, `azure-functions` 2.4.0, `azure-storage-blob` 12.31.1. `psycopg` was tried and removed (its DLL was blocked by Windows Application Control).
+- VS Code opens the repo root. `olist_operations/.venv` exists (created by the Azure Functions extension); it is gitignored.
+- `data/.env` exists (gitignored) and has the 6 settings. Because it exists, any local run of `run_batch_load.py` goes to Azure (Blob + PostgreSQL). Rename the file to run against SQLite + local CSV folder.
+- `data/local_operational.db` (SQLite) is at 2017-09-30 and is only the offline dev copy.
+- `olist__data/` holds the 9 raw CSV files (local only, not in git).
+- Azure Data: VS Code PostgreSQL extension works when SSL Mode = Require and database = `olist-source-db`.
+
 ## Git
 
-- Branch `dev`. Everything is committed and pushed on 2026-12-19.
+- Branch `dev`, pushed to origin. Working tree clean. `dev` is 4 commits ahead of `main`.
+- Latest commits on `dev`:
+  - `98408b3` Add local operations engine MVP: CSV upload and monthly batch loads
+  - `e3d771c` Add Azure operations engine: Blob -> Azure Function -> PostgreSQL
+  - `fbb87c8` Rewrite README in plain English and align docs with scope (seller acquisition dataset removed everywhere)
+  - `e8b1d92` README: explain clearly that the source simulation is monthly, not real time
+- PR link to merge `dev` into `main`: https://github.com/LamelK/olist-ecommerce-fabric-pipeline/compare/main...dev (not opened yet).
 - `data/`, `olist__data/`, `.venv` and `.env` are gitignored and stay local.
 
-## Next steps (Fabric phase)
+## Next steps (Fabric phase) - not started yet
 
-1. Fabric: connect to Azure PostgreSQL `olist-source-db` as the external source.
-2. Bronze: incremental extract `updated_at > previous_cutoff AND updated_at <= current_cutoff` per cutoff. Bronze keeps history: every extract is a new partition/snapshot, so all historical changes are kept there even though the operational DB overwrites rows.
-3. Silver: clean, validate, data quality checks. Gold: star schema with Delta MERGE by `order_id`.
-4. External sources straight to Bronze: IBGE IPCA API and Nager.Date holidays.
+Thinking / plan agreed so far:
+
+1. Fabric workspace + lakehouse. The user has a Fabric trial (check trial status: Account manager -> Trial status). Pick the region closest to the Azure resources (South Africa North if offered, else the nearest).
+2. Bronze: connect to Azure PostgreSQL `olist-source-db` as the external source.
+   - Tables in source: customers, sellers, products, category_translations, orders, order_items, order_payments, order_reviews, load_runs (schema: docs/local-db-schema.md).
+   - Incremental rule: `updated_at > previous_cutoff AND updated_at <= current_cutoff`.
+   - Bronze keeps history: every extract is a new snapshot/partition, so all historical changes are kept there even though the operational DB overwrites rows.
+   - Watermark = previous successful cutoff (control table fields are listed in the README "Incremental ingestion" section).
+   - Note: the Fabric connector will need to reach Azure PostgreSQL. The Postgres firewall already has "Allow public access from any Azure service within Azure to this server" ticked. If Fabric still cannot connect, check firewall / networking first.
+3. Silver: clean, validate, data quality assertions (list is in docs/source-matching-validation.md section 4). Gold: star schema with Delta MERGE by `order_id`. Grain rules: order_items / order_payments / order_reviews are many-per-order, keep facts separate.
+4. External sources straight to Bronze (independent of the replay):
+   - IBGE IPCA: `https://servicodados.ibge.gov.br/api/v3/agregados/1737/periodos/201609-201810/variaveis/2266?localidades=N1[all]` (table 1737, variable 2266, monthly index).
+   - Nager.Date holidays: `https://date.nager.at/api/v3/PublicHolidays/{2016|2017|2018}/BR`. Filter to national public holidays: `global == true AND 'Public' in types`.
+   - Trend analysis range: 2017-01 to 2018-08 only (boundary months are tiny, see validation doc).
 5. Fabric Data Factory: orchestration per cutoff, watermark control table, run logging.
 6. Power BI report, architecture diagram, screenshots and walkthrough.
-7. Optional later: budget alert on the subscription; delete `rg-olist-ecommerce-ops` when the demo is over; re-enable admin isolation.
+7. Optional later: budget alert on the subscription; delete `rg-olist-ecommerce-ops` when the demo is over; re-enable admin isolation; rotate the Postgres password.
+
+Expected effort: the data is small (about 40k orders), so Fabric jobs will be fast. The time will go into learning the Fabric UI and the Silver/Gold modelling. Similar effort to the ops engine (a few sessions, not one afternoon).
+
+## If something looks off next time
+
+- Local run says timeout / cannot connect to Postgres: the home IP probably changed. Add the current IP in Postgres -> Networking -> Firewall rules.
+- Function Test/Run gives 403: Functions admin isolation is back On. Set it to Off in Function App -> Configuration -> General settings.
+- Portal Functions page times out or deploy says "Failed to get status of deployment": check the storage account networking is still "Enable from all networks" (Function reads its code package from blob with its own identity).
 
 ## Useful commands (PowerShell, from project root)
 
