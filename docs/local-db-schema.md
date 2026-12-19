@@ -1,7 +1,12 @@
-# Local operational database — schema & ERD
+# Operational database - schema & ERD
 
-The local MVP database is `data/local_operational.db` (SQLite), built by `local/run_batch_load.py`.
+The operational database is built by `olist_operations/run_batch_load.py`.
 It has **9 tables**: 8 operational tables + 1 audit table (`load_runs`).
+
+The same 9 tables (same columns and keys) are created automatically in Azure PostgreSQL
+(`olist-source-db`). The script writes to PostgreSQL when the `PG*` settings exist
+(Azure Function application settings, or local `data/.env`), otherwise to the local
+SQLite file `data/local_operational.db`.
 
 **Keys do the matching, dates only filter.** Every link below is an ID key
 (`order_id`, `customer_id`, `seller_id`, `product_id`). No table is joined to
@@ -126,7 +131,8 @@ erDiagram
     }
 ```
 
-`load_runs` has no links — it is the audit trail of the batch loads.
+`load_runs` has no links. It is the audit trail of the batch loads. The last `success` row
+also holds the current as-of date of the database (`cutoff_date`).
 
 ---
 
@@ -175,7 +181,7 @@ Because items, payments and reviews are all many-per-order, joining them all to
 | `customers` | first order of that customer | same as `created_at` |
 | `sellers` | first sale of that seller | same as `created_at` |
 | `products` | first sale of that product | same as `created_at` |
-| `category_translations`, `load_runs` | not time-based | — |
+| `category_translations`, `load_runs` | not time-based | not applicable |
 
 Only `orders` and `order_reviews` have real change timestamps; everything else
 is visible from the moment its first order appears.
