@@ -13,10 +13,11 @@ no repo bloat, ask before adding files).
 - Local `.env` in the **project root** (gitignored) has the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. Moved from `data/.env` on 2026-12-20 (the script now reads `PROJECT_ROOT/.env`).
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
-- The source was wiped and replayed on 2026-12-20: baseline `2017-06-30` (14,940 orders), then `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated).
-- Fabric pipeline `pl_olist_ingest`: two lookups (watermark from the control table, source date from PostgreSQL `load_runs`), ForEach copy of 7 tables + full `category_translations`, Parquet files under `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`. A green run wrote `load_date=2017-06-30` (single-lookup version). The two-lookup version is being wired; last run failed because a copy still read `source_load_date` from `LookupControl`.
-- Still to do: fix that reference, add the `UpdateControl` step that advances the watermark, then Silver and Gold. Native Delta partitioning was considered and dropped (small data).
-- To read the Bronze Parquet in a notebook: `spark.read.parquet("Files/bronze/load_date=<date>/<table>")`. Format is now Parquet (the first runs wrote JSON text named `.parquet`; fixed by setting Format = Parquet in both Copy activities).
+- Source replayed on 2026-12-20 after the wipe: baseline `2017-06-30` (14,940 orders), `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated), `2017-08-31` (23,297 visible: 4,331 inserted, 1,466 updated).
+- Fabric Bronze pipeline `pl_olist_ingest` is **complete and automatic**: two lookups (watermark from `pipeline_control`, source date from PostgreSQL `load_runs`), ForEach copy of 7 tables + full `category_translations`, then the `UpdateControl` notebook advances the watermark. **No dates are typed in Fabric.**
+- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. Folders so far: `load_date=2017-07-31` (full state up to 2017-07-31, 18,966 orders) and `load_date=2017-08-31` (August changes only, 5,797 order rows). Sizes: `orders` 57 KB then 620 KB (Parquet compression depends on content; check the row count, not the size).
+- Next: Silver notebook, then Gold, external sources, Power BI. Optional: If Condition (skip when no new source data), schedule trigger.
+- To read the Bronze Parquet in a notebook: `spark.read.parquet("Files/bronze/load_date=<date>/<table>")`. Format must be set to Parquet in both Copy activities (the first runs wrote JSON text named `.parquet`).
 
 ## Scope
 
@@ -125,10 +126,24 @@ Where we are in Fabric (updated 2026-12-20):
     Destination: Root folder **Files**, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/@{item()}`, file `@{item()}.parquet`, **Format = Parquet** (must be set, the default wrote JSON text with a `.parquet` name), File write behavior **Overwrite**.
   - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM public.category_translations`, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/category_translations`, full copy, Format Parquet, Overwrite.
   - `LookupConfig` is still on the canvas but unused.
-  - **Still missing:** `UpdateControl`, the last activity (notebook, On success arrow from both copies): write `LookupSourceCutoff`'s `source_load_date` into `last_successful_fabric_load_date` in `pipeline_control`. Without it the watermark never moves. Optional later: an If Condition "new data available?" (skip the copies when the source date equals the watermark) and a schedule trigger.
-  - Last run error (17:55, 2026-12-20): `property 'source_load_date' doesn't exist, available properties are 'pipeline_name, last_successful_fabric_load_date'`. Cause: a copy still references `LookupControl...source_load_date`. Fix: `last_successful_fabric_load_date` comes from `LookupControl`; `source_load_date` comes from `LookupSourceCutoff`. Check both the query and the folder path of `CopyTable` and the folder path of `CopyCategoryTranslations`.
-  - An attempt to use pipeline **variables** (`previous_load_date`, `current_load_date`, Set variable activities) was abandoned: errors "Parameter ... was not found", "output of variable ... not a variable of the current pipeline". Deleted. Variables must be declared in the pipeline Variables tab to be used; we read the lookup outputs directly.
+  - **`UpdateControl`** (Notebook activity, after both copies, On success arrows from `ForEachTable` and from `CopyCategoryTranslations`): runs notebook `nb_update_watermark` (attached to `olist_lakehouse`). Activity parameter: **Name** `new_watermark`, **Type** String, **Value** `@activity('LookupSourceCutoff').output.firstRow.source_load_date`. Do not fill in the Spark settings (the trial picks its own).
+    Notebook code:
+    - Cell 1, **marked as a parameter cell** (cell menu -> Toggle parameter cell, shows a "Parameters" tag): `new_watermark = "2017-07-31"` (default for running the notebook by hand only).
+    - Cell 2:
+      `spark.sql(f"UPDATE pipeline_control SET last_successful_fabric_load_date = '{new_watermark}' WHERE pipeline_name = 'olist_ingest'")`
+      `display(spark.table("pipeline_control"))`
+    - **Verified working at 20:19 on 2026-12-20:** run from the pipeline, the watermark moves to the value of `LookupSourceCutoff` by itself. The hardcoded default in the notebook is overridden by the pipeline parameter.
+    - **Why it "did not work" at first:** the cell was not marked as a parameter cell, so Fabric ignored the pipeline value and the notebook kept the hardcoded `"2017-07-31"`. There was no error, the UPDATE succeeded with the wrong (old) date. Lesson: a notebook parameter only arrives in a **parameter cell** with the same name.
+    - The `notebookutils` helpers we tried (`notebookutils.notebook.getArgument`, `mssparkutils.widgets`, `dbutils.widgets`) do **not** exist in this Fabric session. The parameter cell is the way.
+    - A Script activity cannot be used for this: it cannot connect to a lakehouse (`I cannot choose lakehouse in a script`). Notebook is the way to write to `pipeline_control`.
+  - Other errors hit while wiring (all fixed):
+    - 17:55 `property 'source_load_date' doesn't exist, available properties are 'pipeline_name, last_successful_fabric_load_date'`: a copy still read `source_load_date` from `LookupControl`. Rule: the watermark `last_successful_fabric_load_date` comes from `LookupControl`; `source_load_date` comes from `LookupSourceCutoff`.
+    - `cannot reference action 'LookupSourceCutoff'. Action ... must either be in 'runAfter' path, or be a Trigger`: `UpdateControl` read the lookup without being its descendant. Fix: arrows `ForEachTable` -> `UpdateControl` and `CopyCategoryTranslations` -> `UpdateControl`.
+    - Notebook activity HTTP 430 `TooManyRequestsForCapacity`: trial Spark pool busy / a session stuck. Cancel in Monitoring hub, wait a minute, run again. Make sure `UpdateControl` is outside the loop.
+    - `[PARSE_SYNTAX_ERROR] Syntax error at or near 'LookupSourceCutoff'`: the `@{activity(...)}` text was run in a SQL editor instead of being placed in a pipeline activity field. Pipeline expressions only resolve inside the pipeline.
+    - An attempt to use pipeline **variables** (`previous_load_date`, `current_load_date`, Set variable activities) was abandoned: errors "Parameter ... was not found", "output of variable ... not a variable of the current pipeline". Deleted. Variables must be declared in the pipeline Variables tab; we read the lookup outputs directly.
 - SQL analytics endpoint of the lakehouse works (T-SQL). It only sees registered **Delta tables** (`load_config`, `pipeline_control`), not the Bronze Parquet folders in `Files`.
+- Source DB after the 19:40 wipe attempt: PostgreSQL said `no schema has been selected to create in` because the script only runs `CREATE TABLE IF NOT EXISTS`, never `CREATE SCHEMA`. Fix run in the query window on `olist-source-db`: `CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION olistadmin; ALTER SCHEMA public OWNER TO olistadmin; GRANT ALL ON SCHEMA public TO olistadmin; SET search_path TO public;` then rerun the script.
 - Decisions: keep the naming `load_date` in Fabric (the source column stays `cutoff_date`; they are the same date). Keep the business `updated_at` as the change column; a technical `record_modified_at` would be the production improvement but is not needed in this simulation.
 
 **Fabric rules we settled on:**
@@ -139,9 +154,9 @@ Where we are in Fabric (updated 2026-12-20):
 
 **Next time (in order):**
 
-1. Source done after the wipe: `2017-06-30` baseline then `2017-07-31`. Next month: `python olist_operations\run_batch_load.py` (no cutoff). The Function App is deleted; do not use it.
-2. Fix the copy references (`LookupSourceCutoff` for `source_load_date`, `LookupControl` for the watermark) and Run `pl_olist_ingest`. With watermark `1900-01-01` and source `2017-07-31` it loads the full state up to 2017-07-31 (18,966 orders) into `Files/bronze/load_date=2017-07-31/<table>/`. Check `spark.read.parquet("Files/bronze/load_date=2017-07-31/orders").count()` and that the file starts with `PAR1`.
-3. Add `UpdateControl` (notebook updating `pipeline_control.last_successful_fabric_load_date` = the lookup's `source_load_date`). Then the next run (after the source advances to `2017-08-31`) pulls only the August change rows. The old `cutoff=2017-11-30` and `2017-06-30` Bronze folders should be deleted.
+1. Source: done through `2017-08-31`. Next month: `python olist_operations\run_batch_load.py` (no cutoff), then simply click Run on `pl_olist_ingest`. The Function App is deleted; do not use it.
+2. Bronze: done. Folder list under `Files/bronze/`: `load_date=2017-07-31` (full state up to then), `load_date=2017-08-31` (August changes only). The old `cutoff=2017-11-30` folders (JSON text) and `load_date=2017-06-30` (the test with the month-end bug, excluded 30 June) are not needed; delete them.
+3. Check the August increment before trusting it: `spark.read.parquet("Files/bronze/load_date=2017-08-31/orders").count()` should be about 5,797 (4,331 new + 1,466 updated), not 23,297. (The `orders` file is 620 KB vs 57 KB for July; size is not the test, row count is.)
 4. Optional: If Condition (skip when no new source data), schedule trigger.
 5. Silver notebook (clean + dedupe + DQ checks from `docs/source-matching-validation.md` section 4; add `ingestion_timestamp`, `pipeline_run_id`, `source_table` here, not in Bronze), Gold star schema with Delta MERGE by `order_id`, external sources (IPCA, holidays), Power BI.
 6. Native Delta partitioning: considered and **dropped**. Data is small. Bronze stays as monthly Parquet folders in `Files`.
