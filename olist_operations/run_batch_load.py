@@ -1,15 +1,26 @@
 """
-Olist operations engine - local MVP (SQLite + local blob folder).
+Olist operations engine - monthly batch load (Azure Blob -> Azure PostgreSQL).
 
 Loads the external operational database month by month. For each cutoff date
 it works out what the marketplace looked like on that day, using the real
-Olist timestamps, and writes only the differences to SQLite.
+Olist timestamps, and writes only the differences.
+
+Where the data comes from / goes to:
+    - Source CSVs: Azure Blob container "olist-raw" when
+      AZURE_STORAGE_CONNECTION_STRING is set; otherwise the local
+      data/blob/olist-raw folder (offline runs).
+    - Target database: Azure PostgreSQL when the PG* settings are set;
+      otherwise the local SQLite file data/local_operational.db.
+    - Settings come from the .env file in the project root first, then
+      from environment variables.
 
 Usage (run from the project root):
-    python local/upload_csvs.py                          # copy CSVs to "blob storage"
-    python local/run_batch_load.py --cutoff 2017-06-30   # first load (~6 months)
-    python local/run_batch_load.py                       # next monthly batch
-    python local/run_batch_load.py --cutoff 2017-08-31   # or pick the cutoff yourself
+    python olist_operations/upload_csvs.py                          # copy CSVs to the local blob folder
+    python olist_operations/run_batch_load.py --cutoff 2017-06-30   # first load (~6 months)
+    python olist_operations/run_batch_load.py                       # next monthly batch
+    python olist_operations/run_batch_load.py --cutoff 2017-08-31   # or pick the cutoff yourself
+
+Run it from the project root on your PC, one cutoff at a time.
 
 How the "as of" state is built (keys do the matching, dates only filter):
     - An order exists if it was purchased on or before the cutoff.
@@ -43,13 +54,18 @@ Not loaded here:
 import argparse
 import calendar
 import csv
+import io
+import os
 import sqlite3
+import ssl
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BLOB_FOLDER = PROJECT_ROOT / "data" / "blob" / "olist-raw"
+BLOB_CONTAINER = "olist-raw"
 DB_FILE = PROJECT_ROOT / "data" / "local_operational.db"
+ENV_FILE = PROJECT_ROOT / ".env"
 
 ORDERS_FILE = "olist_orders_dataset.csv"
 ITEMS_FILE = "olist_order_items_dataset.csv"
@@ -243,7 +259,26 @@ def seen_by(event_time, cutoff_end):
 
 
 def read_csv_from_blob(file_name):
-    """Read one CSV file from the blob folder into a list of dictionaries."""
+    """Read one CSV file into a list of dictionaries.
+    Downloads it from Azure Blob container "olist-raw" when
+    AZURE_STORAGE_CONNECTION_STRING is set; otherwise reads the local
+    data/blob/olist-raw folder (offline runs)."""
+    connection_string = get_setting("AZURE_STORAGE_CONNECTION_STRING")
+    if connection_string:
+        from azure.storage.blob import BlobServiceClient
+
+        container = BlobServiceClient.from_connection_string(
+            connection_string
+        ).get_container_client(BLOB_CONTAINER)
+        try:
+            data = container.get_blob_client(file_name).download_blob().readall()
+        except Exception as error:
+            raise SystemExit(
+                f"Could not read {file_name} from Azure Blob container "
+                f"{BLOB_CONTAINER}: {error}"
+            )
+        return list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
+
     path = BLOB_FOLDER / file_name
     if not path.exists():
         raise SystemExit(f"{path} not found. Run upload_csvs.py first.")
@@ -472,8 +507,117 @@ def build_translations(raw_translations):
     ]
 
 
+def read_settings_file():
+    """Read the .env file in the project root (one KEY=VALUE per line).
+    Returns an empty dictionary when the file is missing."""
+    if not ENV_FILE.exists():
+        return {}
+    settings = {}
+    for line in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        settings[key.strip()] = value.strip()
+    return settings
+
+
+def get_setting(name):
+    """Return one setting: the .env file in the project root first,
+    then an environment variable. None when it is not set anywhere."""
+    value = read_settings_file().get(name)
+    if value:
+        return value
+    return os.environ.get(name)
+
+
+def read_db_settings():
+    """Return the PostgreSQL settings, or {} when they are not set
+    (then the script uses the local SQLite database)."""
+    if not get_setting("PGHOST"):
+        return {}
+    return {
+        "PGHOST": get_setting("PGHOST"),
+        "PGPORT": get_setting("PGPORT") or "5432",
+        "PGDATABASE": get_setting("PGDATABASE"),
+        "PGUSER": get_setting("PGUSER"),
+        "PGPASSWORD": get_setting("PGPASSWORD"),
+    }
+
+
+class PostgresConnection:
+    """Makes a pg8000 connection look like the sqlite3 connection used locally:
+    same ? placeholders, plus execute / executemany / executescript / commit /
+    rollback / close."""
+
+    def __init__(self, pg_connection):
+        self._connection = pg_connection
+        self._cursor = pg_connection.cursor()
+
+    def execute(self, sql, params=None):
+        self._cursor.execute(sql.replace("?", "%s"), params if params is not None else ())
+        return self._cursor
+
+    def executemany(self, sql, rows):
+        """Run the same statement for many rows.
+        INSERTs are sent in batches as one multi-row INSERT, because one
+        round trip per row over the internet is very slow. Other statements
+        (the order updates) are simply run one row at a time."""
+        rows = list(rows)
+        if not rows:
+            return
+        if sql.lstrip().upper().startswith("INSERT"):
+            self._insert_many(sql, rows)
+        else:
+            for row in rows:
+                self.execute(sql, row)
+
+    def _insert_many(self, sql, rows, batch_size=500):
+        """Build one INSERT with many value groups per batch, e.g.
+        INSERT INTO t (a, b) VALUES (%s, %s), (%s, %s), ... ON CONFLICT DO NOTHING"""
+        head, _, tail = sql.partition("VALUES")
+        close = tail.index(")")
+        row_template = tail[:close + 1].strip()  # e.g. "(?, ?, ?)"
+        after = tail[close + 1:]                 # e.g. " ON CONFLICT DO NOTHING"
+        for start in range(0, len(rows), batch_size):
+            batch = rows[start:start + batch_size]
+            values = ", ".join([row_template] * len(batch))
+            batch_sql = f"{head.strip()} VALUES {values}{after}"
+            params = [value for row in batch for value in row]
+            self.execute(batch_sql, params)
+
+    def executescript(self, sql):
+        self._cursor.execute(sql)
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def close(self):
+        self._cursor.close()
+        self._connection.close()
+
+
 def connect_db():
-    """Open the local SQLite database file (created automatically on first run)."""
+    """Open the operational database.
+    Uses Azure PostgreSQL when the PG* settings exist, otherwise the local SQLite file."""
+    settings = read_db_settings()
+    if settings:
+        import pg8000.dbapi
+
+        pg_connection = pg8000.dbapi.connect(
+            host=settings["PGHOST"],
+            port=int(settings["PGPORT"]),
+            database=settings["PGDATABASE"],
+            user=settings["PGUSER"],
+            password=settings["PGPASSWORD"],
+            ssl_context=ssl.create_default_context(),
+        )
+        print(f"Connected to PostgreSQL: {settings['PGHOST']} / {settings['PGDATABASE']}")
+        return PostgresConnection(pg_connection)
+
     DB_FILE.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_FILE)
     connection.row_factory = sqlite3.Row
@@ -482,16 +626,25 @@ def connect_db():
 
 def create_tables(connection):
     """Create all tables if they do not exist yet."""
-    connection.executescript(SCHEMA)
+    schema = SCHEMA
+    if isinstance(connection, PostgresConnection):
+        # SQLite's AUTOINCREMENT keyword does not exist in PostgreSQL.
+        schema = schema.replace(
+            "INTEGER PRIMARY KEY AUTOINCREMENT",
+            "INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
+        )
+    connection.executescript(schema)
     connection.commit()
 
 
 def load_existing_rows(connection, table_name, key_columns):
     """Read a table into a dictionary keyed by its primary key, so the new
     state can be compared with what is already stored."""
+    cursor = connection.execute(f"SELECT * FROM {table_name}")
+    column_names = [column[0] for column in cursor.description]
     rows = {}
-    for row in connection.execute(f"SELECT * FROM {table_name}"):
-        row = dict(row)
+    for values in cursor.fetchall():
+        row = dict(zip(column_names, values))
         key = tuple(row[column] for column in key_columns)
         rows[key] = row
     return rows
@@ -522,19 +675,25 @@ def update_rows(connection, table_name, columns, key_columns, rows):
     connection.executemany(sql, values)
 
 
+def count_rows(connection, table_name):
+    """Return how many rows the table has right now."""
+    return connection.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
+
+
 def add_new_rows(connection, table_name, columns, rows):
     """Insert rows that are not in the table yet, skip the ones already there.
     Used for tables that never change (items, payments, customers, sellers,
     products, translations). Returns the number of rows actually inserted."""
     if not rows:
         return 0
+    rows_before = count_rows(connection, table_name)
     placeholders = ", ".join(["?"] * len(columns))
     sql = (
         f"INSERT INTO {table_name} ({', '.join(columns)}) "
         f"VALUES ({placeholders}) ON CONFLICT DO NOTHING"
     )
-    cursor = connection.executemany(sql, [tuple(row[column] for column in columns) for row in rows])
-    return cursor.rowcount
+    connection.executemany(sql, [tuple(row[column] for column in columns) for row in rows])
+    return count_rows(connection, table_name) - rows_before
 
 
 def save_orders(connection, orders_as_of):
@@ -581,7 +740,7 @@ def get_last_successful_cutoff(connection):
     row = connection.execute(
         "SELECT MAX(cutoff_date) AS last_cutoff FROM load_runs WHERE run_status = 'success'"
     ).fetchone()
-    return row["last_cutoff"]
+    return row[0]
 
 
 def get_next_month_end(last_cutoff):
@@ -613,14 +772,6 @@ def now_text():
 
 def record_successful_run(connection, cutoff_text, load_type, counts, started_at):
     """Save the counts of a successful run in load_runs."""
-    values = {
-        "cutoff_date": cutoff_text,
-        "load_type": load_type,
-        "run_status": "success",
-        "started_at": started_at,
-        "finished_at": now_text(),
-        **counts,
-    }
     connection.execute(
         """
         INSERT INTO load_runs (
@@ -628,14 +779,23 @@ def record_successful_run(connection, cutoff_text, load_type, counts, started_at
             orders_inserted, orders_updated, order_items_inserted, payments_inserted,
             reviews_inserted, reviews_updated, customers_inserted, sellers_inserted,
             products_inserted, started_at, finished_at
-        ) VALUES (
-            :cutoff_date, :load_type, :run_status,
-            :orders_inserted, :orders_updated, :order_items_inserted, :payments_inserted,
-            :reviews_inserted, :reviews_updated, :customers_inserted, :sellers_inserted,
-            :products_inserted, :started_at, :finished_at
-        )
+        ) VALUES (?, ?, 'success', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        values,
+        (
+            cutoff_text,
+            load_type,
+            counts["orders_inserted"],
+            counts["orders_updated"],
+            counts["order_items_inserted"],
+            counts["payments_inserted"],
+            counts["reviews_inserted"],
+            counts["reviews_updated"],
+            counts["customers_inserted"],
+            counts["sellers_inserted"],
+            counts["products_inserted"],
+            started_at,
+            now_text(),
+        ),
     )
 
 

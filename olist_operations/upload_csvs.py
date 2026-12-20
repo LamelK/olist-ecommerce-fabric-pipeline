@@ -6,7 +6,7 @@ Every .csv file in olist__data/ is copied into it, so run_batch_load.py reads
 the source files from something that behaves the way the Azure container will.
 
 Usage (run from the project root):
-    python local/upload_csvs.py
+    python olist_operations/upload_csvs.py
 
 When moving to Azure only this function changes: replace shutil.copy2 with
 BlobServiceClient.from_connection_string(...).get_container_client("olist-raw")
