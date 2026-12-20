@@ -11,8 +11,8 @@ Where the data comes from / goes to:
       data/blob/olist-raw folder (offline runs).
     - Target database: Azure PostgreSQL when the PG* settings are set;
       otherwise the local SQLite file data/local_operational.db.
-    - Settings come from environment variables first (Azure Function
-      application settings), then from data/.env (local runs).
+    - Settings come from the .env file in the project root first, then
+      from environment variables.
 
 Usage (run from the project root):
     python olist_operations/upload_csvs.py                          # copy CSVs to the local blob folder
@@ -20,7 +20,7 @@ Usage (run from the project root):
     python olist_operations/run_batch_load.py                       # next monthly batch
     python olist_operations/run_batch_load.py --cutoff 2017-08-31   # or pick the cutoff yourself
 
-In Azure this same file is called by function_app.py (monthly timer trigger).
+Run it from the project root on your PC, one cutoff at a time.
 
 How the "as of" state is built (keys do the matching, dates only filter):
     - An order exists if it was purchased on or before the cutoff.
@@ -65,7 +65,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BLOB_FOLDER = PROJECT_ROOT / "data" / "blob" / "olist-raw"
 BLOB_CONTAINER = "olist-raw"
 DB_FILE = PROJECT_ROOT / "data" / "local_operational.db"
-ENV_FILE = PROJECT_ROOT / "data" / ".env"
+ENV_FILE = PROJECT_ROOT / ".env"
 
 ORDERS_FILE = "olist_orders_dataset.csv"
 ITEMS_FILE = "olist_order_items_dataset.csv"
@@ -508,7 +508,7 @@ def build_translations(raw_translations):
 
 
 def read_settings_file():
-    """Read data/.env (one KEY=VALUE per line).
+    """Read the .env file in the project root (one KEY=VALUE per line).
     Returns an empty dictionary when the file is missing."""
     if not ENV_FILE.exists():
         return {}
@@ -523,12 +523,12 @@ def read_settings_file():
 
 
 def get_setting(name):
-    """Return one setting: environment variable first (Azure Function app
-    settings), then data/.env (local runs). None when it is not set anywhere."""
-    value = os.environ.get(name)
+    """Return one setting: the .env file in the project root first,
+    then an environment variable. None when it is not set anywhere."""
+    value = read_settings_file().get(name)
     if value:
         return value
-    return read_settings_file().get(name)
+    return os.environ.get(name)
 
 
 def read_db_settings():

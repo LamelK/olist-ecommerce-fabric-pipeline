@@ -71,8 +71,6 @@ what each batch loaded.
 |---|---|
 | `run_batch_load.py` | The batch load: builds the as-of state for a cutoff date and writes only the differences. Reads CSVs from Azure Blob (or the local `data/blob/olist-raw` folder when no storage connection string is set). Writes to Azure PostgreSQL when the PG* settings exist, otherwise the local SQLite file `data/local_operational.db`. |
 | `upload_csvs.py` | Copies the CSVs from `olist__data/` to the local blob folder `data/blob/olist-raw/` (for offline runs). |
-| `function_app.py` | Azure Function timer trigger `monthly_ops_load` (00:00 UTC on the 1st of each month) that calls `run_batch_load(None)`. |
-| `host.json`, `requirements.txt` | Azure Functions configuration and packages. |
 
 ## What it simulates - and what it cannot
 
@@ -93,34 +91,31 @@ What that means in practice:
 - Customers, sellers and products have no registration date in the Olist files;
   their `created_at` is the day of their first order/item (first-seen date).
 
-## Running in Azure
+## How to run it
 
-- **Function App**: `olist-operations-engine` (Flex Consumption, Linux, South Africa North, Python).
-- **Function**: `monthly_ops_load` with timer `0 0 0 1 * *` = 00:00 UTC on the 1st of every month.
-  Each run loads the end of the next month after the last successful cutoff in `load_runs`.
-- **Code package**: VS Code "Azure Functions: Deploy to Function App" zips this folder and uploads it.
-  Flex Consumption stores the zip in the storage account container `deployment-packages`
-  (Function App -> Deployment settings -> Application package location).
-- **Application settings** (Function App -> Configuration -> Application settings): the 6 settings below.
-- **Manual run**: Function -> monthly_ops_load -> Code + Test -> Test/Run.
-  This needs "Functions admin isolation" = Off (Configuration -> General settings). When it is On,
-  the portal test returns 403 Forbidden: the portal calls the `/admin` endpoint and a timer function
-  has no other URL. The timer itself works either way.
-- **Loaded so far in Azure PostgreSQL**: 2017-06-30 (baseline), 2017-07-31, 2017-08-31, 2017-09-30,
-  2017-10-31 and 2017-11-30. The last two were loaded by the Azure Function.
+The engine is run from your PC, one cutoff at a time. It still reads from Azure Blob
+and writes to Azure PostgreSQL, because the settings in `.env` point there.
+
+Run from the project root:
+
+```powershell
+python olist_operations/run_batch_load.py --cutoff 2017-06-30   # baseline (~6 months), needed on a fresh database
+python olist_operations/run_batch_load.py                       # next month after the last success
+```
+
+- With no `--cutoff`, the script reads the last successful cutoff from `load_runs` and loads
+  the end of the next month. On an empty database it stops with "No previous load found"
+  and asks for the first cutoff.
+- Each later run must be started again by hand; there is no scheduled job.
 
 ## Settings
 
-Environment variables first (Azure Function application settings), then
-`data/.env` (local runs):
+They live in the `.env` file in the project root (gitignored). The file is read first;
+environment variables are only used for keys missing from the file:
 
 `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`
 
-## Run locally (from the project root)
-
-```powershell
-python olist_operations/run_batch_load.py --cutoff 2017-06-30   # baseline (~6 months)
-python olist_operations/run_batch_load.py                       # next month after the last success
-```
+With no `PG*` settings the script writes to the local SQLite file instead. With no storage
+connection string it reads the local `data/blob/olist-raw/` folder instead.
 
 Schema and ERD: [../docs/local-db-schema.md](../docs/local-db-schema.md)

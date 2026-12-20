@@ -6,7 +6,7 @@ How we agree to work on this project. Keep these rules in mind in every session.
 - Do NOT add unnecessary files or folders to the workspace. Never bloat the repo "just in case".
 - Ask the user before creating any new file, directory, or dependency manifest.
 - Prefer editing existing files over creating new ones.
-- `data/` (local DB, blob copy, `.env`), CSV files, `.zip` and `.env` are gitignored. Secrets never go in the repo.
+- `.env` (project root, settings and secrets), `data/` (local DB, blob copy), CSV files and `.zip` are gitignored. Secrets never go in the repo.
 - Scripts live in `olist_operations/` (renamed from `local/` via `local_ops_engine/`).
 
 ## Writing style
@@ -35,7 +35,7 @@ How we agree to work on this project. Keep these rules in mind in every session.
 - Local SQLite and Azure PostgreSQL matched after every load (parity check).
 
 ## Current state (updated 2026-12-19)
-- Operations engine done and live on Azure: Blob `olistdata/olist-raw` -> Azure Function `olist-operations-engine` (timer `0 0 0 1 * *`) -> Azure PostgreSQL `olist-source-db`.
-- Loaded through 2017-11-30 (39,757 orders). Next: the Fabric layer (Bronze, Silver, Gold).
-- Fabric: workspace `olist-ecommerce-fabric`, lakehouse `olist_lakehouse` (trial). Pipeline `pl_olist_ingest` ran green: Bronze Parquet files for cutoff 2017-11-30 under `Files/bronze/cutoff=2017-11-30/<table>/` (8 tables). Next: register Bronze as Delta tables, then Silver.
+- Operations engine: Azure Blob `olistdata/olist-raw` -> `olist_operations/run_batch_load.py` run from the PC -> Azure PostgreSQL `olist-source-db`. No Azure Function (deleted on 2026-12-20); the source is replayed by hand, one cutoff per run, settings in `.env` at the project root.
+- Source database was wiped on 2026-12-20 to start again from the baseline `2017-06-30`.
+- Fabric: workspace `olist-ecommerce-fabric`, lakehouse `olist_lakehouse` (trial). Pipeline `pl_olist_ingest` loads Bronze Parquet files into `Files/bronze/load_date=<date>/<table>/` (8 tables). Still to do: the control table watermark and the final update step, then Silver and Gold.
 - Full details and next steps: `docs/progress-notes.md`.

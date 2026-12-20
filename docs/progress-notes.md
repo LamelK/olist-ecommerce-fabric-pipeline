@@ -1,4 +1,4 @@
-# Progress notes - where we are (updated 2026-12-19)
+# Progress notes - where we are (updated 2026-12-20)
 
 Read this first when continuing the work in a new chat. Then read [README.md](../README.md) and
 [working-preferences.md](working-preferences.md) (working rules: simple English, no em dashes,
@@ -8,13 +8,15 @@ no repo bloat, ask before adding files).
 
 - We finished the **operations engine** phase on 2026-12-19. The next phase is **Fabric**.
 - GitHub branch `dev` is up to date. The repo has no local changes.
-- Azure: resource group `rg-olist-ecommerce-ops`, South Africa North. Storage `olistdata`, Postgres `olist-source-db`, Function App `olist-operations-engine`. All running and loaded through 2017-11-30.
-- Azure PostgreSQL is the "external source" that the Fabric pipeline will read from.
-- Local `data/.env` exists (gitignored) with the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`.
+- Azure: resource group `rg-olist-ecommerce-ops`, South Africa North. Storage `olistdata`, Postgres `olist-source-db`. **No Azure Function**: the Function App was deleted on 2026-12-20, the operations engine is run from the PC with the Python script.
+- Azure PostgreSQL is the "external source" that the Fabric pipeline reads from. Its `public` schema was wiped on 2026-12-20 to start again: run the baseline first.
+- Local `.env` in the **project root** (gitignored) has the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. Moved from `data/.env` on 2026-12-20 (the script now reads `PROJECT_ROOT/.env`).
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
-- Fabric pipeline `pl_olist_ingest` ran **green** on 2026-12-19 and loaded Bronze files for cutoff 2017-11-30: 8 table folders of Parquet under `olist_lakehouse/Files/bronze/cutoff=2017-11-30/<table>/`.
-- Next: (1) confirm the second run did not duplicate files (one file per table folder, about 9,100 rows for `orders`), (2) register Bronze as Delta tables so the SQL endpoint can read it, (3) Silver, then Gold.
+- The source was wiped and replayed on 2026-12-20: baseline `2017-06-30` (14,940 orders), then `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated).
+- Fabric pipeline `pl_olist_ingest`: two lookups (watermark from the control table, source date from PostgreSQL `load_runs`), ForEach copy of 7 tables + full `category_translations`, Parquet files under `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`. A green run wrote `load_date=2017-06-30` (single-lookup version). The two-lookup version is being wired; last run failed because a copy still read `source_load_date` from `LookupControl`.
+- Still to do: fix that reference, add the `UpdateControl` step that advances the watermark, then Silver and Gold. Native Delta partitioning was considered and dropped (small data).
+- To read the Bronze Parquet in a notebook: `spark.read.parquet("Files/bronze/load_date=<date>/<table>")`. Format is now Parquet (the first runs wrote JSON text named `.parquet`; fixed by setting Format = Parquet in both Copy activities).
 
 ## Scope
 
@@ -23,24 +25,26 @@ On 2026-12-19 the main README and the validation doc were cleaned to match this 
 
 ## What is done
 
-The operations engine is built and running on Azure. It is the simulated external operational database for the Fabric layer.
+The operations engine is a Python script run from the PC. It is the simulated external operational database (Azure PostgreSQL) for the Fabric layer.
 
 Code lives in `olist_operations/`:
 
-- `run_batch_load.py` - the monthly as-of batch load (same script for Azure and local runs).
-- `function_app.py` - Azure Function timer `monthly_ops_load`, schedule `0 0 0 1 * *` (00:00 UTC on the 1st of every month). It calls `run_batch_load(None)`.
-- `host.json`, `requirements.txt` (`azure-functions`, `azure-storage-blob`, `pg8000`), `README.md`.
+- `run_batch_load.py` - the monthly as-of batch load. Run by hand, one cutoff per run: first with `--cutoff 2017-06-30`, then without a cutoff for the next month.
 - `upload_csvs.py` - copies `olist__data/` to the local folder `data/blob/olist-raw/` (offline runs only).
+- `README.md`.
+- No longer used (Function App deleted): `function_app.py`, `host.json`, `requirements.txt` are still in the repo but are dead. Delete them when convenient.
 
 Where the data comes from and goes to:
 
 - Reads CSVs from Azure Blob container `olist-raw` when `AZURE_STORAGE_CONNECTION_STRING` is set, otherwise from the local `data/blob/olist-raw/` folder.
 - Writes to Azure PostgreSQL when the `PG*` settings exist, otherwise to the local SQLite file `data/local_operational.db`.
-- Settings come from environment variables first (Function App application settings), then `data/.env` (local runs).
+- Settings come from the `.env` file in the project root first, then from environment variables. (Environment first caused a real bug: a stale 6-character `PGPASSWORD` in the VS Code terminal beat the correct 8-character one in `.env` and gave `28P01 password authentication failed`.)
 
 Schema and ERD: [local-db-schema.md](local-db-schema.md)
 
 ## Loads done (Azure PostgreSQL, database `olist-source-db`)
+
+> **Wiped on 2026-12-20.** The `public` schema was dropped and recreated, so these rows are history only. A fresh baseline has to be loaded again (see "Fabric phase").
 
 | # | Cutoff | Type | Orders inserted | Orders updated | Run from |
 |---|---|---|---:|---:|---|
@@ -64,82 +68,85 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 
 - **Storage account `olistdata`**: Standard LRS, Hierarchical namespace on (ADLS Gen2), Hot, anonymous access disabled, TLS 1.2, secure transfer on.
   - Container `olist-raw` (private): the 9 Olist CSVs.
-  - Container `deployment-packages` (private): Flex Consumption deployment package (the zip Azure runs). Set in Function App -> Deployment settings -> Application package location. Before this the container was also named `olistdata`; it was deleted after the app was pointed to `deployment-packages` and redeployed.
-  - Containers `azure-webjobs-hosts`, `azure-webjobs-secrets`: created and used by the Functions host (timer bookkeeping, keys).
+  - Leftovers from the deleted Function App, safe to delete: container `deployment-packages`, containers `azure-webjobs-hosts`, `azure-webjobs-secrets`, the App Insights resource and the Flex Consumption plan `ASP-rgolistecommerceops-ae9c`.
   - Networking: public access enabled, scope "Enable from all networks".
 - **PostgreSQL Flexible Server `olist-source-db`**: Burstable B1ms (1 vCore, 2 GiB), 32 GiB storage, P6 (240 IOPS), PostgreSQL 18, database `olist-source-db`, admin `olistadmin`, backup 7 days, no HA, geo-redundant backup off.
-  - Networking: public access, firewall rule for home IP `102.32.50.78` + "Allow public access from any Azure service within Azure to this server" (needed by the Function).
-  - Home IP can change. If PC connections time out, add the new IP in Networking -> Firewall rules. Old rules (e.g. `105.247.59.118`) can be deleted.
-- **Function App `olist-operations-engine`**: Flex Consumption, Linux, Python, Application Insights on, plan `ASP-rgolistecommerceops-ae9c`.
-  - Application settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING` (same values as local `data/.env`).
-  - Function: `monthly_ops_load` (timer).
-  - Instance memory: 512 MB (worked, a run takes 17-20 s). If a run ever fails from memory, set 2,048 MB.
-  - Functions admin isolation: currently Off, so Code + Test -> Test/Run works. When On, the portal test returns 403 Forbidden (the portal calls the `/admin` endpoint and non-HTTP functions have no other URL). The timer works either way. Turn it back On after the demo if you want.
-- **Credentials**: only in local `data/.env` (gitignored) and in the Function App application settings. Never in the repo. The Postgres password was typed in chat once; consider changing it (Postgres -> Reset password) and updating `data/.env` and the app setting.
-- **Cost**: about $9-10 for 2 weeks (B1ms compute ~$7.2 + storage ~$2.3 + blob cents). Function runs are inside the free grant. Delete the resource group when done.
+  - Networking: public access, firewall rule for the home IP + "Allow public access from any Azure service within Azure to this server".
+  - Home IP can change. If PC connections time out, add the new IP in Networking -> Firewall rules. Old rules can be deleted.
+- **Function App `olist-operations-engine`**: **deleted 2026-12-20.** The source replay is now driven from the PC by `run_batch_load.py`.
+- **Credentials**: only in the local `.env` in the project root (gitignored). Never in the repo. The Postgres password and the storage key were visible in chat/editor, so rotate them (Postgres -> Reset password; Storage -> Access keys -> Rotate) and update `.env`.
+- **Cost**: about $9-10 for 2 weeks (B1ms compute ~$7.2 + storage ~$2.3 + blob cents). Delete the resource group when done.
 
 ## Lessons learned (good interview story)
 
-1. Flex Consumption stores the code zip in the storage account and reads it with the app's own identity. With storage set to "selected networks + my IP", the Function could not read its own package: the portal Functions list timed out and VS Code deploy failed with "Failed to get status of deployment". The "Allow Azure services on the trusted services list" checkbox did not help (it does not cover the Function managed identity). Fix: storage scope "Enable from all networks". The container stays private, needs the key and uses TLS.
-2. Proper hardening (not done): Function App VNet integration (Flex Consumption needs a subnet delegated to `Microsoft.App/environments`, minimum /27) plus a private endpoint for blob and for Postgres, then selected networks only. A private endpoint costs about $7/month each.
-3. Functions admin isolation blocks Code + Test Test/Run for timer functions with 403 Forbidden. The scheduled timer does not use `/admin`.
-4. Flex Consumption has no Kudu / Advanced Tools. The deployment zip is found via Deployment settings -> Application package location (storage account + container).
-5. Timer trigger uses NCRONTAB with 6 fields (second minute hour day month weekday). `0 0 0 1 * *` = 00:00 UTC on the 1st of every month (02:00 in South Africa). The Functions platform keeps the timer; the app sleeps (scale to zero) between runs.
-6. Each Code + Test -> Test/Run advances one month: clicking twice loaded 2017-10-31, then 2017-11-30. The next manual run loads 2017-12-31.
-7. App settings on Azure are environment variables; the local `data/.env` file does not exist there. `run_batch_load.py` reads environment variables first, `data/.env` second.
-8. When querying from VS Code PostgreSQL extension: SSL Mode must be Require and the database must be `olist-source-db` (not `postgres`). Without SSL Azure returns a `no pg_hba.conf entry ... no encryption` error.
+1. `run_batch_load.py` does not guess the first load. With an empty `load_runs` and no `--cutoff`, it stops with "No previous load found. Pass the first cutoff, e.g. --cutoff 2017-06-30". So after a wipe the baseline must be loaded explicitly; only later months continue automatically from the last successful cutoff.
+2. Proper hardening (not done): private endpoint for blob and for Postgres, selected networks only. A private endpoint costs about $7/month each.
+3. When querying from VS Code PostgreSQL extension: SSL Mode must be Require and the database must be `olist-source-db` (not `postgres`). Without SSL Azure returns a `no pg_hba.conf entry ... no encryption` error.
+4. History: an Azure Function App (timer, HTTP) was built earlier and removed on 2026-12-20. It only continued from an existing `load_runs` row, so after the wipe it failed with the "No previous load found" error. The project now runs the source replay from the PC script.
 
 ## Local environment (the PC)
 
-- Windows, Python 3.14 (`python`). Installed Python packages: `pg8000` 1.31.8, `azure-functions` 2.4.0, `azure-storage-blob` 12.31.1. `psycopg` was tried and removed (its DLL was blocked by Windows Application Control).
-- VS Code opens the repo root. `olist_operations/.venv` exists (created by the Azure Functions extension); it is gitignored.
-- `data/.env` exists (gitignored) and has the 6 settings. Because it exists, any local run of `run_batch_load.py` goes to Azure (Blob + PostgreSQL). Rename the file to run against SQLite + local CSV folder.
+- Windows, Python 3.14 (`python`). Installed Python packages: `pg8000` 1.31.8, `azure-storage-blob` 12.31.1. `psycopg` was tried and removed (its DLL was blocked by Windows Application Control).
+- VS Code opens the repo root. `olist_operations/.venv` exists; it is gitignored and can be deleted.
+- `.env` exists in the project root (gitignored) and has the 6 settings. Because it exists, any run of `run_batch_load.py` goes to Azure (Blob + PostgreSQL). To run against SQLite + local CSV folder, rename the file (or unset the variables).
 - `data/local_operational.db` (SQLite) is at 2017-09-30 and is only the offline dev copy.
 - `olist__data/` holds the 9 raw CSV files (local only, not in git).
 - Azure Data: VS Code PostgreSQL extension works when SSL Mode = Require and database = `olist-source-db`.
 
 ## Git
 
-- Branch `dev`, pushed to origin. Working tree clean. `dev` is 4 commits ahead of `main`.
-- Latest commits on `dev`:
+- Branch `dev`. 2026-12-20: `.env` moved to the project root, `run_batch_load.py` reads it from there, and the docs were rewritten to drop the Azure Functions design. Check `git status` / `git log -3` for the latest state.
+- Earlier commits on `dev`:
   - `98408b3` Add local operations engine MVP: CSV upload and monthly batch loads
-  - `e3d771c` Add Azure operations engine: Blob -> Azure Function -> PostgreSQL
-  - `fbb87c8` Rewrite README in plain English and align docs with scope (seller acquisition dataset removed everywhere)
+  - `e3d771c` Add Azure operations engine: Blob -> Azure Function -> PostgreSQL (Function since removed)
+  - `fbb87c8` Rewrite README in plain English and align docs with scope
   - `e8b1d92` README: explain clearly that the source simulation is monthly, not real time
 - PR link to merge `dev` into `main`: https://github.com/LamelK/olist-ecommerce-fabric-pipeline/compare/main...dev (not opened yet).
-- `data/`, `olist__data/`, `.venv` and `.env` are gitignored and stay local.
+- `data/`, `olist__data/`, `.venv` and `.env` (now in the project root) are gitignored and stay local.
 
 ## Fabric phase - in progress
 
-Where we are in Fabric (end of 2026-12-19):
+Where we are in Fabric (updated 2026-12-20):
 
 **Built in the workspace `olist-ecommerce-fabric`:**
 
 - Lakehouse `olist_lakehouse`. PostgreSQL connection to `olist-source-db` (SSL = Require).
-- Pipeline `pl_olist_ingest`:
-  - Pipeline parameters: `previous_cutoff` = `2017-10-31`, `current_cutoff` = `2017-11-30`, `table_names` = 7 tables with `updated_at`.
-  - `LookupConfig` activity reads the `load_config` Delta table (8 rows: `table_name`, `load_type`, `filter_column`). It exists but the loop does **not** use it yet (see below).
-  - `ForEachTable` loops over `@pipeline().parameters.table_names`, sequential, and contains `CopyTable`.
-  - `CopyTable` (inside the loop): source in **Query** mode:
-    `SELECT * FROM @{item()} WHERE updated_at > '@{pipeline().parameters.previous_cutoff}' AND updated_at <= '@{pipeline().parameters.current_cutoff}'`
-    Destination: Root folder **Files**, folder path `bronze/cutoff=@{pipeline().parameters.current_cutoff}/@{item()}`, file `@{item()}.parquet`, Parquet, Overwrite.
-  - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM public.category_translations`, same folder style under `category_translations`, full copy, Overwrite.
-  - **The pipeline ran green** and copied cutoff 2017-11-30 into `Files/bronze/cutoff=2017-11-30/<table>/`.
-  - The first run failed on `category_translations` with `42703: column "updated_at" does not exist` (it was in `table_names`). Fix was to take it out of the loop and copy it separately.
-- Notebook `setup_load_config` created and ran: writes the `load_config` Delta table to `Tables` (8 rows).
-- SQL analytics endpoint of the lakehouse works (it is the T-SQL query engine of the lakehouse). It only sees registered tables: `load_config`, not the Bronze Parquet folders.
+- `load_config` Delta table (8 rows: `table_name`, `load_type`, `filter_column`), created by notebook `setup_load_config`. Built for the metadata-driven route but **not wired in** (the simple route won; keep it for later).
+- `pipeline_control` Delta table: **two columns only**: `pipeline_name` = `olist_ingest`, and the watermark renamed `last_successful_fabric_load_date` (what Fabric read so far; seed `1900-01-01` = nothing yet). The old `source_load_date` column was dropped.
+- **Final design: two lookups, no dates typed in Fabric.** The source date comes from PostgreSQL `load_runs`; the control table only keeps the watermark. `source_load_date` is NOT maintained by hand.
+  - `LookupControl` (Lookup, lakehouse `olist_lakehouse`, table `pipeline_control`, **First row only** ticked) gives `@activity('LookupControl').output.firstRow.last_successful_fabric_load_date`.
+  - `LookupSourceCutoff` (Lookup, **PostgreSQL** connection, Query mode):
+    `SELECT MAX(cutoff_date) AS source_load_date FROM load_runs WHERE run_status = 'success'`
+    gives `@activity('LookupSourceCutoff').output.firstRow.source_load_date` (e.g. `2017-07-31`).
+  - Arrows (On success): `LookupControl` -> `LookupSourceCutoff` -> `ForEachTable` and `LookupSourceCutoff` -> `CopyCategoryTranslations`. An activity can only read the output of an ancestor.
+  - `CopyTable` (inside `ForEachTable`, which loops over `@pipeline().parameters.table_names`, sequential), source in **Query** mode:
+    `SELECT * FROM @{item()} WHERE updated_at >= '@{activity('LookupControl').output.firstRow.last_successful_fabric_load_date}' AND updated_at < '@{formatDateTime(addDays(activity('LookupSourceCutoff').output.firstRow.source_load_date, 1), 'yyyy-MM-dd')}'`
+    Half-open window: `>=` the watermark and `<` the day after the source cutoff, so the whole last day of the month is included (`updated_at` is a timestamp like `2017-07-31 23:36:03`; comparing `<= '2017-07-31'` would mean midnight and skip that day).
+    Destination: Root folder **Files**, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/@{item()}`, file `@{item()}.parquet`, **Format = Parquet** (must be set, the default wrote JSON text with a `.parquet` name), File write behavior **Overwrite**.
+  - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM public.category_translations`, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/category_translations`, full copy, Format Parquet, Overwrite.
+  - `LookupConfig` is still on the canvas but unused.
+  - **Still missing:** `UpdateControl`, the last activity (notebook, On success arrow from both copies): write `LookupSourceCutoff`'s `source_load_date` into `last_successful_fabric_load_date` in `pipeline_control`. Without it the watermark never moves. Optional later: an If Condition "new data available?" (skip the copies when the source date equals the watermark) and a schedule trigger.
+  - Last run error (17:55, 2026-12-20): `property 'source_load_date' doesn't exist, available properties are 'pipeline_name, last_successful_fabric_load_date'`. Cause: a copy still references `LookupControl...source_load_date`. Fix: `last_successful_fabric_load_date` comes from `LookupControl`; `source_load_date` comes from `LookupSourceCutoff`. Check both the query and the folder path of `CopyTable` and the folder path of `CopyCategoryTranslations`.
+  - An attempt to use pipeline **variables** (`previous_load_date`, `current_load_date`, Set variable activities) was abandoned: errors "Parameter ... was not found", "output of variable ... not a variable of the current pipeline". Deleted. Variables must be declared in the pipeline Variables tab to be used; we read the lookup outputs directly.
+- SQL analytics endpoint of the lakehouse works (T-SQL). It only sees registered **Delta tables** (`load_config`, `pipeline_control`), not the Bronze Parquet folders in `Files`.
+- Decisions: keep the naming `load_date` in Fabric (the source column stays `cutoff_date`; they are the same date). Keep the business `updated_at` as the change column; a technical `record_modified_at` would be the production improvement but is not needed in this simulation.
+
+**Fabric rules we settled on:**
+
+- Parameters: `@pipeline().parameters.X` (X must be in the Parameters tab). Variables: `@variables('X')` (X must be in the Variables tab). Never mix. In text fields (query, folder path) wrap as `@{ ... }`.
+- An activity can only read another activity's output if it is a **descendant** (arrow, On success).
+- Changing the destination to **Append** on re run duplicates; keep **Overwrite** for a folder.
 
 **Next time (in order):**
 
-1. Check the second run did not duplicate files: open `Files/bronze/cutoff=2017-11-30/orders/`. Expect **one** file, about 9,100 rows (7,544 new + 1,560 updated). Same one file per table folder. Then check `category_translations` (71 rows).
-2. Querying Bronze: a Spark notebook is the only way to read the raw Parquet now. The SQL endpoint needs Delta tables. Next step: register Bronze as Delta tables, e.g. in a notebook:
-   `spark.read.parquet("Files/bronze/cutoff=2017-11-30/<table>").write.mode("overwrite").format("delta").saveAsTable("bronze_<table>")`
-   (add `cutoff_date` as a column if we want all cutoffs in one table: read `Files/bronze/cutoff=*/<table>` and use Spark partition discovery). Then `SELECT * FROM bronze_orders` works in SQL.
-3. The metadata table `load_config` is built but not wired in. The simple version won (the user found the Lookup + If Condition + metadata route too tedious for tonight). To finish metadata-driven later: set `ForEachTable` Items to `@activity('LookupConfig').output.value`, use `item().table_name` / `item().load_type`, add an **If Condition** inside the loop (`incremental` -> filtered copy, `full` -> `SELECT *`). The metadata table is ready for that.
-4. Watermark / run log (control table), Silver notebook (clean + dedupe + DQ checks from `docs/source-matching-validation.md` section 4), Gold star schema with Delta MERGE by `order_id`, external sources (IPCA, holidays), Power BI.
-5. Fabric capacity: a trial has a very small Spark pool. First notebook run gave **HTTP 430 TooManyRequestsForCapacity**. Cancelling a stuck job in Monitoring hub and waiting a minute, then Run again, fixed it. Copy activities do not use Spark.
-6. The Postgres password was visible in the editor selection and chat on 2026-12-19. Consider resetting it (Postgres -> Reset password), then update `data/.env` and the Function App setting. Never write it in notes or notebooks.
-7. Fabric items live in Fabric, not in git. Repo changes so far are docs only.
+1. Source done after the wipe: `2017-06-30` baseline then `2017-07-31`. Next month: `python olist_operations\run_batch_load.py` (no cutoff). The Function App is deleted; do not use it.
+2. Fix the copy references (`LookupSourceCutoff` for `source_load_date`, `LookupControl` for the watermark) and Run `pl_olist_ingest`. With watermark `1900-01-01` and source `2017-07-31` it loads the full state up to 2017-07-31 (18,966 orders) into `Files/bronze/load_date=2017-07-31/<table>/`. Check `spark.read.parquet("Files/bronze/load_date=2017-07-31/orders").count()` and that the file starts with `PAR1`.
+3. Add `UpdateControl` (notebook updating `pipeline_control.last_successful_fabric_load_date` = the lookup's `source_load_date`). Then the next run (after the source advances to `2017-08-31`) pulls only the August change rows. The old `cutoff=2017-11-30` and `2017-06-30` Bronze folders should be deleted.
+4. Optional: If Condition (skip when no new source data), schedule trigger.
+5. Silver notebook (clean + dedupe + DQ checks from `docs/source-matching-validation.md` section 4; add `ingestion_timestamp`, `pipeline_run_id`, `source_table` here, not in Bronze), Gold star schema with Delta MERGE by `order_id`, external sources (IPCA, holidays), Power BI.
+6. Native Delta partitioning: considered and **dropped**. Data is small. Bronze stays as monthly Parquet folders in `Files`.
+7. Fabric capacity: a trial has a very small Spark pool. First notebook run gave **HTTP 430 TooManyRequestsForCapacity**. Cancelling a stuck job in Monitoring hub and waiting a minute, then Run again, fixed it. Copy activities do not use Spark.
+8. Fabric items live in Fabric, not in git. Repo changes are code/docs only.
 
 Fabric lessons from this session:
 
@@ -169,16 +176,21 @@ Original plan agreed so far:
    - Trend analysis range: 2017-01 to 2018-08 only (boundary months are tiny, see validation doc).
 5. Fabric Data Factory: orchestration per cutoff, watermark control table, run logging.
 6. Power BI report, architecture diagram, screenshots and walkthrough.
-7. Optional later: budget alert on the subscription; delete `rg-olist-ecommerce-ops` when the demo is over; re-enable admin isolation; rotate the Postgres password.
+7. Optional later: budget alert on the subscription; delete `rg-olist-ecommerce-ops` when the demo is over; rotate the Postgres password and storage key.
 
 Expected effort: the data is small (about 40k orders), so Fabric jobs will be fast. The time will go into learning the Fabric UI and the Silver/Gold modelling. Similar effort to the ops engine (a few sessions, not one afternoon).
 
 ## If something looks off next time
 
 - Local run says timeout / cannot connect to Postgres: the home IP probably changed. Add the current IP in Postgres -> Networking -> Firewall rules.
-- Function Test/Run gives 403: Functions admin isolation is back On. Set it to Off in Function App -> Configuration -> General settings.
-- Portal Functions page times out or deploy says "Failed to get status of deployment": check the storage account networking is still "Enable from all networks" (Function reads its code package from blob with its own identity).
+- Script prints `No previous load found. Pass the first cutoff, e.g. --cutoff 2017-06-30`: the database is empty (after a wipe). Run it once with `--cutoff 2017-06-30`.
+- Script goes to SQLite instead of Azure: the `.env` file is missing from the project root (it must be at the repo root, next to `README.md`).
 - Fabric source asks for a table only: switch the source to **Query** mode to use the `updated_at` filter.
+- `IsNotAParquetFile` when reading Bronze: the Copy activity Format was not Parquet (it wrote JSON text). Set Format = Parquet in both copies and re run.
+- Save fails with "variable ... is not a variable of the current pipeline": variable used in an expression is not declared in the pipeline **Variables** tab. For the Lookup approach there are no variables at all.
+- "The output of activity X can't be referenced since it is either not an ancestor": draw an On success arrow from `LookupControl` to the loop / copy.
+- `property 'source_load_date' doesn't exist, available properties are 'pipeline_name, last_successful_fabric_load_date'`: a copy still reads `source_load_date` from `LookupControl`. It is in `LookupSourceCutoff`.
+- Run fails with wrong/missing rows at the end of a month: the window must be `>= watermark AND < source_cutoff + 1 day`.
 - Fabric cannot reach PostgreSQL: check Postgres -> Networking -> Firewall rules (Azure services allowance and the client IP).
 - Notebook says `TooManyRequestsForCapacity` (HTTP 430): trial Spark pool busy. Cancel a stuck job in Monitoring hub, wait a minute, Run again.
 - `column "updated_at" does not exist` on the copy: `category_translations` is in the loop list. It has no `updated_at`; it is copied by `CopyCategoryTranslations`.
@@ -192,4 +204,4 @@ python olist_operations\run_batch_load.py                       # next month aft
 python olist_operations\upload_csvs.py                          # copy CSVs to local blob folder (offline)
 ```
 
-`run_batch_load.py` picks the target from the settings: `PG*` set -> Azure PostgreSQL, missing -> local SQLite; `AZURE_STORAGE_CONNECTION_STRING` set -> Azure Blob, missing -> local folder. To run fully offline, rename `data\.env`.
+`run_batch_load.py` picks the target from the settings: `PG*` set -> Azure PostgreSQL, missing -> local SQLite; `AZURE_STORAGE_CONNECTION_STRING` set -> Azure Blob, missing -> local folder. Settings are read from the `.env` file in the project root. To run fully offline, rename `.env`.

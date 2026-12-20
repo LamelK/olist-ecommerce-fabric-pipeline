@@ -5,7 +5,7 @@ e-commerce export and turns it into a proper data pipeline: a simulated live
 source database, monthly incremental loads, a Fabric lakehouse
 (Bronze -> Silver -> Gold), and a Power BI report on top.
 
-> **Status:** Source validation complete. The operations engine is live on Azure (Blob -> Azure Function -> Azure PostgreSQL) and loaded through 2017-11-30. The Fabric layer (Bronze -> Silver -> Gold) is next.
+> **Status:** Source validation complete. The operations engine is set up for Azure (Blob -> script on PC -> Azure PostgreSQL). The source database is being reset and replayed from the baseline. The Fabric layer (Bronze -> Silver -> Gold) is in progress.
 
 ---
 
@@ -40,7 +40,7 @@ usually starts from an operational database, a system that is always the
    time. Each monthly run inserts new rows (new orders) and updates changed
    rows in place (for example an order that moved from shipped to delivered).
    The database holds only the current state, just like a real shop database.
-   The engine runs as an Azure Function on a monthly timer.
+   The engine is run from your PC with `python olist_operations/run_batch_load.py`, one cutoff at a time.
 2. **Incremental extraction (Fabric).** Each month the Fabric pipeline reads
    what changed in PostgreSQL since the previous month
    (`updated_at > previous_cutoff AND updated_at <= current_cutoff`) and
@@ -68,8 +68,7 @@ usually starts from an operational database, a system that is always the
 Azure Blob Storage / ADLS Gen2  (olistdata / container olist-raw, original Olist CSVs)
         │
         ▼
-Azure Function  olist-operations-engine  (monthly timer, Python)
-   olist_operations/run_batch_load.py  - parameterised monthly as-of load (cut-off D)
+PC: Python script  olist_operations/run_batch_load.py  (run by hand, one cutoff D at a time)
         │  INSERT new orders / UPDATE changed orders in place
         ▼
 Azure Database for PostgreSQL Flexible Server  (olist-source-db, external)
@@ -88,7 +87,7 @@ Independent of the Olist replay (loaded directly to Bronze):
 | Component | Role |
 |---|---|
 | Azure Blob Storage / ADLS Gen2 | Original Olist CSV storage (`olistdata`, container `olist-raw`) |
-| Azure Function `olist-operations-engine` (Flex Consumption, Python) | Monthly timer (00:00 UTC on the 1st) runs `olist_operations/run_batch_load.py`: reads the original CSVs from Blob, rebuilds the as-of state, applies inserts/updates to PostgreSQL |
+| Python script `olist_operations/run_batch_load.py` (run on your PC) | Run by hand for each cutoff: reads the original CSVs from Blob, rebuilds the as-of state, applies inserts/updates to PostgreSQL |
 | Azure Database for PostgreSQL Flexible Server | External simulated operational database (`olist-source-db`) |
 | Fabric Data Factory Pipeline | Orchestration per monthly cut-off (Fabric phase) |
 | Fabric Copy Activity | Incremental extraction from PostgreSQL (Fabric phase) |
@@ -97,7 +96,7 @@ Independent of the Olist replay (loaded directly to Bronze):
 | External sources: IBGE IPCA API, Nager.Date API | Loaded directly to Bronze, independent of the monthly replay |
 | Power BI | Reporting |
 
-Secrets are never committed: locally they live in `data/.env` (gitignored); in Azure they live in the Function App application settings (Key Vault in production).
+Secrets are never committed: they live in the `.env` file in the project root (gitignored).
 
 ---
 
@@ -121,8 +120,8 @@ Olist is a static historical export, so the PostgreSQL source is rebuilt as the 
 | 2 | 2017-07-31 | monthly | 4,026 | 1,053 |
 | 3 | 2017-08-31 | monthly | 4,331 | 1,466 |
 | 4 | 2017-09-30 | monthly | 4,285 | 1,390 |
-| 5 | 2017-10-31 | monthly (Azure Function) | 4,631 | 1,575 |
-| 6 | 2017-11-30 | monthly (Azure Function) | 7,544 | 1,560 |
+| 5 | 2017-10-31 | monthly (earlier run, since reset) | 4,631 | 1,575 |
+| 6 | 2017-11-30 | monthly (earlier run, since reset) | 7,544 | 1,560 |
 
 Re-running a cutoff writes 0 rows. Idempotency was tested for 2017-09-30 on SQLite and on Azure PostgreSQL.
 
@@ -148,19 +147,18 @@ Azure PostgreSQL  "olist-source-db"  (current state of the marketplace)
 Fabric lakehouse (later): monthly incremental extracts keep history
 ```
 
-**How it runs in Azure**
+**How it runs**
 
-- **Function App `olist-operations-engine`**: Flex Consumption, Linux, South Africa North, Python.
-- **Function `monthly_ops_load`**: timer `0 0 0 1 * *` = 00:00 UTC on the 1st of every month. It calls `run_batch_load(None)`, which reads the last successful cutoff from `load_runs` and loads the end of the next month (after 2017-11-30, the next run loads 2017-12-31).
-- **Application settings** (Function App -> Configuration -> Application settings): `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`.
-- **Manual run**: Function -> monthly_ops_load -> Code + Test -> Test/Run. This needs "Functions admin isolation" = Off (Configuration -> General settings); when it is On the portal test returns 403 Forbidden. The timer itself works either way.
-- **Loaded so far in Azure PostgreSQL**: 2017-06-30 (baseline), 2017-07-31, 2017-08-31, 2017-09-30, 2017-10-31 and 2017-11-30. The last two were loaded by the Azure Function. The database now holds 39,757 orders.
+The operations engine is run from your PC with the Python script (not as a scheduled cloud job).
+
+- **Baseline (first load):** `python olist_operations/run_batch_load.py --cutoff 2017-06-30`. A fresh database needs this first date; the script will not guess it.
+- **Next month:** `python olist_operations/run_batch_load.py` (no cutoff). It reads the last successful cutoff from `load_runs` and loads the end of the next month.
+- **Settings:** the `.env` file in the project root (gitignored) holds `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. The `.env` file takes precedence over environment variables (an old terminal variable cannot override it).
 
 **Where the script reads from and writes to**
 
 - **Source CSVs:** Azure Blob container `olist-raw` when `AZURE_STORAGE_CONNECTION_STRING` is set; otherwise the local `data/blob/olist-raw/` folder (`python olist_operations/upload_csvs.py` copies `olist__data/` there for offline runs).
 - **Target database:** Azure PostgreSQL (`olist-source-db`) when the `PG*` settings are set; otherwise the local SQLite file `data/local_operational.db`.
-- **Settings:** environment variables first (Azure Function application settings), then `data/.env` (local runs).
 
 **What a run does**
 
@@ -171,7 +169,7 @@ Schema and ERD: [docs/local-db-schema.md](docs/local-db-schema.md)
 - **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available).
 - **Trade-off:** simulation, not real-time. Rows change only when their real timestamp falls inside the batch's month. Cancelled/unavailable orders have no cancel timestamp; `final_status` keeps the original Olist status.
 - **Not loaded:** `olist_geolocation_dataset.csv` is copied to blob but not mapped (no order timestamp; lookup data for Bronze/Silver).
-- **Storage firewall note:** the storage account `olistdata` allows public network access from all networks. The container is still private, needs the key and only accepts TLS. With "selected networks + my IP" the Function could not read its own deployment package, and the Functions list in the portal timed out. Production hardening would be Function VNet integration plus private endpoints.
+- **Storage firewall note:** the storage account `olistdata` allows public network access from all networks. The container is still private, needs the key and only accepts TLS. Production hardening would be private endpoints and selected networks only.
 
 ---
 
@@ -221,13 +219,11 @@ Full evidence: [docs/source-matching-validation.md](docs/source-matching-validat
 
 ```text
 olist-ecommerce-fabric-pipeline/
-├── olist_operations/                     # the external operations engine (runs on Azure)
+├── olist_operations/                     # the external operations engine
 │   ├── README.md                         # how the engine works: baseline, then monthly increments
 │   ├── run_batch_load.py                 # monthly as-of load: CSV (Azure Blob) -> Azure PostgreSQL
-│   ├── function_app.py                   # Azure Function timer trigger: monthly_ops_load
-│   ├── upload_csvs.py                    # copy CSVs to the local blob folder (offline runs)
-│   ├── host.json
-│   └── requirements.txt
+│   └── upload_csvs.py                    # copy CSVs to the local blob folder (offline runs)
+├── .env                                  # local only, gitignored: the 6 settings
 ├── docs/
 │   ├── local-db-schema.md                # database schema and ERD (9 tables)
 │   ├── progress-notes.md                 # current state, decisions, next steps
@@ -237,8 +233,8 @@ olist-ecommerce-fabric-pipeline/
 └── README.md
 ```
 
-Only on the local machine (gitignored, not in the repo): `olist__data/` (the raw CSV files) and
-`data/` (local SQLite file, local blob copy and `.env`).
+Only on the local machine (gitignored, not in the repo): `olist__data/` (the raw CSV files),
+`.env` (settings), and `data/` (local SQLite file and local blob copy).
 
 Fabric phase folders (notebooks, sql, architecture, screenshots) are added when that stage starts.
 
@@ -250,7 +246,7 @@ Fabric phase folders (notebooks, sql, architecture, screenshots) are added when 
 - [x] Architecture approved (as-of snapshot simulation, external PostgreSQL, Fabric medallion)
 - [x] Provision Azure storage and PostgreSQL Flexible Server
 - [x] Build and test the operations engine (baseline 2017-06-30, then monthly increments)
-- [x] Deploy the operations engine as an Azure Function with a monthly timer
+- [x] Operations engine runs the monthly replay from the PC script (no scheduled cloud job)
 - [ ] Bronze ingestion + incremental extraction + watermark control table
 - [ ] Silver transformations + data-quality checks
 - [ ] Gold star-schema model with Delta MERGE

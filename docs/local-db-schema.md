@@ -5,7 +5,7 @@ It has **9 tables**: 8 operational tables + 1 audit table (`load_runs`).
 
 The same 9 tables (same columns and keys) are created automatically in Azure PostgreSQL
 (`olist-source-db`). The script writes to PostgreSQL when the `PG*` settings exist
-(Azure Function application settings, or local `data/.env`), otherwise to the local
+(in the `.env` file at the project root, which wins over environment variables), otherwise to the local
 SQLite file `data/local_operational.db`.
 
 **Keys do the matching, dates only filter.** Every link below is an ID key
