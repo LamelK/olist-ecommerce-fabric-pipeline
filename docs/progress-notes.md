@@ -13,11 +13,12 @@ no repo bloat, ask before adding files).
 - Local `.env` in the **project root** (gitignored) has the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. Moved from `data/.env` on 2026-12-20 (the script now reads `PROJECT_ROOT/.env`).
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
-- Source replayed on 2026-12-20 after the wipe: baseline `2017-06-30` (14,940 orders), `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated), `2017-08-31` (23,297 visible: 4,331 inserted, 1,466 updated).
-- Fabric Bronze pipeline `pl_olist_ingest` is **complete and automatic**: two lookups (watermark from `pipeline_control`, source date from PostgreSQL `load_runs`), ForEach copy of 7 tables + full `category_translations`, then the `UpdateControl` notebook advances the watermark. **No dates are typed in Fabric.**
-- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. Folders so far: `load_date=2017-07-31` (full state up to 2017-07-31, 18,966 orders) and `load_date=2017-08-31` (August changes only, 5,797 order rows). Sizes: `orders` 57 KB then 620 KB (Parquet compression depends on content; check the row count, not the size).
-- Next: Silver notebook, then Gold, external sources, Power BI. Optional: If Condition (skip when no new source data), schedule trigger.
-- To read the Bronze Parquet in a notebook: `spark.read.parquet("Files/bronze/load_date=<date>/<table>")`. Format must be set to Parquet in both Copy activities (the first runs wrote JSON text named `.parquet`).
+- **Source schema is now `olist`** (not `public`), changed 2026-12-21. The script runs `SET search_path TO olist, public` on every connection.
+- Source was replayed after the schema change, one month at a time: baseline `2017-06-30` (14,940 orders), `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated). Source max = `2017-07-31`.
+- **Bronze pipeline `pl_olist_ingest` is complete and automatic:** two lookups (watermark from `pipeline_control`, source date from PostgreSQL `olist.load_runs`), ForEach copy of 7 tables + full `category_translations`, then the `UpdateControl` notebook advances the watermark. **No dates are typed in Fabric.**
+- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. Folders: `load_date=2017-06-30` (baseline, 14,940 orders) and `load_date=2017-07-31` (July change rows only, 5,079 order rows: 4,026 new + 1,053 updated).
+- **Silver is built and verified** (`nb_silver`, Delta tables in lakehouse Tables): `silver_orders`, `silver_order_items`, `silver_order_payments`, `silver_order_reviews`, `silver_customers`, `silver_sellers`, `silver_products`, `silver_category_translations`, plus `silver_watermark`. After July: orders 18,966 (14,940 + 4,026; the 1,053 updated were updated in place), order_items 21,198, order_payments 20,187, order_reviews 17,166, customers 18,966, sellers 1,128, products 8,461, category_translations 71. All match the source. Silver watermark = `2017-07-31`.
+- **Next: Gold** (star schema, Delta MERGE by key), external sources (IPCA, holidays), Power BI. Optional: add `nb_silver` as a pipeline activity after `UpdateControl`; If Condition; schedule trigger.
 
 ## Scope
 
@@ -107,14 +108,16 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 
 ## Fabric phase - in progress
 
-Where we are in Fabric (updated 2026-12-20):
+Where we are in Fabric (updated 2026-12-21): Bronze and Silver built and verified; Gold is next.
 
 **Built in the workspace `olist-ecommerce-fabric`:**
 
 - Lakehouse `olist_lakehouse`. PostgreSQL connection to `olist-source-db` (SSL = Require).
 - `load_config` Delta table (8 rows: `table_name`, `load_type`, `filter_column`), created by notebook `setup_load_config`. Built for the metadata-driven route but **not wired in** (the simple route won; keep it for later).
 - `pipeline_control` Delta table: **two columns only**: `pipeline_name` = `olist_ingest`, and the watermark renamed `last_successful_fabric_load_date` (what Fabric read so far; seed `1900-01-01` = nothing yet). The old `source_load_date` column was dropped.
-- **Final design: two lookups, no dates typed in Fabric.** The source date comes from PostgreSQL `load_runs`; the control table only keeps the watermark. `source_load_date` is NOT maintained by hand.
+- **Final design: two lookups, no dates typed in Fabric.** The source date comes from PostgreSQL `olist.load_runs`; the control table only keeps the watermark. `source_load_date` is NOT maintained by hand.
+- `pipeline_control` reset notebook: a Markdown cell explains in 4 lines that `1900-01-01` = "nothing read yet", the pipeline moves the date forward, and it is only run for a fresh start.
+- **Debugging tip:** when the pipeline seemed to ignore the date, the value printed by the notebook was the clue. Run the notebook from the pipeline and read its output in the monitor.
   - `LookupControl` (Lookup, lakehouse `olist_lakehouse`, table `pipeline_control`, **First row only** ticked) gives `@activity('LookupControl').output.firstRow.last_successful_fabric_load_date`.
   - `LookupSourceCutoff` (Lookup, **PostgreSQL** connection, Query mode):
     `SELECT MAX(cutoff_date) AS source_load_date FROM load_runs WHERE run_status = 'success'`
@@ -124,7 +127,7 @@ Where we are in Fabric (updated 2026-12-20):
     `SELECT * FROM @{item()} WHERE updated_at >= '@{activity('LookupControl').output.firstRow.last_successful_fabric_load_date}' AND updated_at < '@{formatDateTime(addDays(activity('LookupSourceCutoff').output.firstRow.source_load_date, 1), 'yyyy-MM-dd')}'`
     Half-open window: `>=` the watermark and `<` the day after the source cutoff, so the whole last day of the month is included (`updated_at` is a timestamp like `2017-07-31 23:36:03`; comparing `<= '2017-07-31'` would mean midnight and skip that day).
     Destination: Root folder **Files**, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/@{item()}`, file `@{item()}.parquet`, **Format = Parquet** (must be set, the default wrote JSON text with a `.parquet` name), File write behavior **Overwrite**.
-  - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM public.category_translations`, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/category_translations`, full copy, Format Parquet, Overwrite.
+  - `CopyCategoryTranslations` (outside the loop): `SELECT * FROM olist.category_translations`, folder path `bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}/category_translations`, full copy, Format Parquet, Overwrite.
   - `LookupConfig` is still on the canvas but unused.
   - **`UpdateControl`** (Notebook activity, after both copies, On success arrows from `ForEachTable` and from `CopyCategoryTranslations`): runs notebook `nb_update_watermark` (attached to `olist_lakehouse`). Activity parameter: **Name** `new_watermark`, **Type** String, **Value** `@activity('LookupSourceCutoff').output.firstRow.source_load_date`. Do not fill in the Spark settings (the trial picks its own).
     Notebook code:
@@ -143,8 +146,21 @@ Where we are in Fabric (updated 2026-12-20):
     - `[PARSE_SYNTAX_ERROR] Syntax error at or near 'LookupSourceCutoff'`: the `@{activity(...)}` text was run in a SQL editor instead of being placed in a pipeline activity field. Pipeline expressions only resolve inside the pipeline.
     - An attempt to use pipeline **variables** (`previous_load_date`, `current_load_date`, Set variable activities) was abandoned: errors "Parameter ... was not found", "output of variable ... not a variable of the current pipeline". Deleted. Variables must be declared in the pipeline Variables tab; we read the lookup outputs directly.
 - SQL analytics endpoint of the lakehouse works (T-SQL). It only sees registered **Delta tables** (`load_config`, `pipeline_control`), not the Bronze Parquet folders in `Files`.
-- Source DB after the 19:40 wipe attempt: PostgreSQL said `no schema has been selected to create in` because the script only runs `CREATE TABLE IF NOT EXISTS`, never `CREATE SCHEMA`. Fix run in the query window on `olist-source-db`: `CREATE SCHEMA IF NOT EXISTS public AUTHORIZATION olistadmin; ALTER SCHEMA public OWNER TO olistadmin; GRANT ALL ON SCHEMA public TO olistadmin; SET search_path TO public;` then rerun the script.
+- Source DB after the 19:40 wipe attempt: PostgreSQL said `no schema has been selected to create in` because the script only runs `CREATE TABLE IF NOT EXISTS`, never `CREATE SCHEMA`. Fix run in the query window on `olist-source-db`: `CREATE SCHEMA IF NOT EXISTS <schema> AUTHORIZATION olistadmin; ALTER SCHEMA <schema> OWNER TO olistadmin; ALTER DATABASE "olist-source-db" SET search_path TO <schema>, public;` then rerun the script.
+- **Schema change (2026-12-21):** the source tables now live in the **`olist` schema**, not `public`. `run_batch_load.py` runs `SET search_path TO olist, public` on every connection right after connecting (the `ALTER DATABASE ... SET search_path` does not apply to an already open connection; the VS Code window kept showing `public`). `ALTER DATABASE` is still set for other clients. Fabric: `LookupSourceCutoff` query must be `SELECT MAX(cutoff_date) AS source_load_date FROM olist.load_runs WHERE run_status = 'success'`, and `CopyCategoryTranslations` must read `olist.category_translations` (the `CopyTable` loop copies bare table names, so the Fabric PostgreSQL connection also needs `olist` first in its search path, or the loop query needs `olist.@{item()}`). After the switch the source was replayed from scratch in `olist`: `2017-06-30` then `2017-07-31` (the earlier 3-month load was from before the switch and is gone).
 - Decisions: keep the naming `load_date` in Fabric (the source column stays `cutoff_date`; they are the same date). Keep the business `updated_at` as the change column; a technical `record_modified_at` would be the production improvement but is not needed in this simulation.
+
+**Silver layer (built 2026-12-21, verified):**
+
+- Notebook `nb_silver`, attached to `olist_lakehouse`; two code cells: Cell 1 = config `TABLES` (merge key + date columns per table), Cell 2 = the run.
+- Chosen design: **incremental Silver (Option A)**, not full rebuild. Reason: closer to a real project at scale; a retry is safe because Delta MERGE by full primary key is idempotent (a re-merge updates the same rows, no duplicates).
+- Merge keys: `orders` order_id; `order_items` (order_id, order_item_id); `order_payments` (order_id, payment_sequential); `order_reviews` (review_id, order_id); `customers` customer_id; `sellers` seller_id; `products` product_id; `category_translations` category_name. One row per key = SCD Type 1 for Silver; all versions stay in Bronze.
+- Cleaning in Silver: timestamps cast to `timestamp` (source columns are TEXT in PostgreSQL); strings trimmed, empty -> NULL; `state` upper, `city` initcap; `price`, `freight_value`, `payment_value` to `decimal(10,2)`. No rows dropped, no business values changed. Products with no category stay NULL.
+- Technical columns added in Silver only: `load_date` (date, from the folder), `ingestion_timestamp` (now). `pipeline_run_id` / `source_table` were discussed, not added.
+- Watermark: Delta table `silver_watermark` (one column `watermark_date`). Cell 2 reads it -> lists `Files/bronze/load_date=*` folders newer than it -> processes them in date order -> merges -> writes the newest date to `silver_watermark` at the end. No table yet = first run, processes all folders. `silver_orders` and `silver_watermark` were first created by hand for `2017-06-30`, then the loop code replaced the manual cells.
+- Verified: run 1 (watermark 1900-01-01, folder 2017-06-30) created all 8 tables, counts equal to the source baseline. Run 2 (after July source load + pipeline, folder 2017-07-31) printed `silver_orders: 18966 rows` = 14,940 + 4,026; the 1,053 updated orders were updated in place (not 20,019). All tables matched the source.
+- Not yet done for Silver: data-quality assertions (validation doc section 4) not written into the notebook yet; `nb_silver` not yet added as a pipeline activity (run by hand after the pipeline).
+- Bronze facts learned for the record: source CSV numbers arrive as float/real and some ids as text; the engine writes timestamps as text (`created_at TEXT`); Bronze therefore has string dates and Silver casts them. Bronze holds one version per record per month (month-end state); intra-month changes are not rows, but `approved_at`/`shipped_at`/`delivered_at` carry the dates. Olist CSVs: only `orders` and `order_reviews` change in the engine; every other table is insert-only. Duplicate `review_id` in the CSV (814) is why the review key is (review_id, order_id).
 
 **Fabric rules we settled on:**
 
@@ -154,14 +170,12 @@ Where we are in Fabric (updated 2026-12-20):
 
 **Next time (in order):**
 
-1. Source: done through `2017-08-31`. Next month: `python olist_operations\run_batch_load.py` (no cutoff), then simply click Run on `pl_olist_ingest`. The Function App is deleted; do not use it.
-2. Bronze: done. Folder list under `Files/bronze/`: `load_date=2017-07-31` (full state up to then), `load_date=2017-08-31` (August changes only). The old `cutoff=2017-11-30` folders (JSON text) and `load_date=2017-06-30` (the test with the month-end bug, excluded 30 June) are not needed; delete them.
-3. Check the August increment before trusting it: `spark.read.parquet("Files/bronze/load_date=2017-08-31/orders").count()` should be about 5,797 (4,331 new + 1,466 updated), not 23,297. (The `orders` file is 620 KB vs 57 KB for July; size is not the test, row count is.)
-4. Optional: If Condition (skip when no new source data), schedule trigger.
-5. Silver notebook (clean + dedupe + DQ checks from `docs/source-matching-validation.md` section 4; add `ingestion_timestamp`, `pipeline_run_id`, `source_table` here, not in Bronze), Gold star schema with Delta MERGE by `order_id`, external sources (IPCA, holidays), Power BI.
-6. Native Delta partitioning: considered and **dropped**. Data is small. Bronze stays as monthly Parquet folders in `Files`.
-7. Fabric capacity: a trial has a very small Spark pool. First notebook run gave **HTTP 430 TooManyRequestsForCapacity**. Cancelling a stuck job in Monitoring hub and waiting a minute, then Run again, fixed it. Copy activities do not use Spark.
-8. Fabric items live in Fabric, not in git. Repo changes are code/docs only.
+- Source: done through `2017-07-31`. Each next month: `python olist_operations\run_batch_load.py` (no cutoff), Run `pl_olist_ingest`, then Run `nb_silver` (or add it as a pipeline activity).
+- **Next: Gold layer.** Star schema from Silver with Delta MERGE by key. Grain rules: keep `order_items`, `order_payments`, `order_reviews` as separate fact-style tables (never join all to orders at once). Then external sources (IBGE IPCA, Nager.Date holidays) and Power BI.
+- Not done yet: DQ assertions in Silver / `nb_silver` wired into the pipeline; If Condition; schedule trigger.
+- Optional later: metadata route (`load_config` + Lookup + If Condition), native Delta partitioning (dropped: data is small), schedule trigger.
+- Fabric capacity: a trial has a very small Spark pool. Notebook HTTP 430 `TooManyRequestsForCapacity` = cancel a stuck job in Monitoring hub, wait a minute, run again. Copy activities do not use Spark.
+- Fabric items live in Fabric, not in git. Repo changes are code/docs only.
 
 Fabric lessons from this session:
 
