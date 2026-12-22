@@ -202,11 +202,12 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 - Fabric adapters (verified from the dbt Job docs): `dbt-fabric` 1.10.0 for the Warehouse (T-SQL), and `dbt-fabricspark` 1.12.2 for the Lakehouse (Spark). Both are official Microsoft adapters.
 - Fabric has a native **dbt Job** item (GA) with a managed runtime, so dbt Cloud is not required. Caveat: when the project comes from a GitHub repo, `dbt_project.yml` must be at the repo root. 2026-12-22: restructured so `dbt_project.yml` sits at the repo root with `model-paths: ["dbt/models"]`; the model files stay in `dbt/models/`. Now works for both the Fabric native dbt job and dbt Cloud.
 
-**dbt architecture options (decision point):**
+**dbt architecture decision (decided 2026-12-22): Option B.**
 
-- Option A: Silver = Spark notebook (current), Gold = dbt-fabric. Working today.
-- Option B: Silver = dbt-fabricspark (Spark SQL models), Gold = dbt-fabric. dbt across both layers, two adapters. More impressive, but a migration: rewrite `nb_silver`'s cleaning as Spark SQL models and move the watermark logic to dbt incremental. Under consideration.
-- Option C: Silver = dbt-fabric (move Silver to the Warehouse, T-SQL). Loses Spark.
+- Option A: Silver = Spark notebook, Gold = dbt-fabric. Was working, now being replaced.
+- Option B (CHOSEN): Silver = dbt-fabricspark (Spark SQL models), Gold = dbt-fabric. dbt across both layers, two adapters, two dbt jobs.
+- Option C: rejected (loses Spark).
+- Migration notes: rewrite `nb_silver`'s cleaning as Spark SQL dbt models; the watermark becomes dbt incremental (merge strategy, unique_key). Known obstacle: dbt-fabricspark reads and writes lakehouse Delta tables, but Bronze is raw Parquet in Files, so Bronze must be registered as Delta tables (or read via a setup step) before the Silver models can read it.
 
 **Fabric rules we settled on:**
 
