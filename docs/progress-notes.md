@@ -200,7 +200,7 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 - A dbt project now lives in the repo under `dbt/`: `dbt_project.yml`, sources (`models/sources/silver.yml` pointing at `olist_lakehouse.silver.*` cross-database), 9 Gold models (`dim_date`, `dim_customers`, `dim_sellers`, `dim_products`, `dim_ipca`, and the 4 facts), and tests (`models/gold/gold.yml` with `unique`, `not_null`, `relationships`).
 - The Gold models use `incremental` + `unique_key` (dbt writes the MERGE, so it is upsert, not truncate). `dim_date` is `table` materialized.
 - Fabric adapters (verified from the dbt Job docs): `dbt-fabric` 1.10.0 for the Warehouse (T-SQL), and `dbt-fabricspark` 1.12.2 for the Lakehouse (Spark). Both are official Microsoft adapters.
-- Fabric has a native **dbt Job** item (GA) with a managed runtime, so dbt Cloud is not required. Caveat: when the project comes from a GitHub repo, `dbt_project.yml` must be at the repo root. Our project is in `dbt/`, so it works for dbt Cloud (which allows a subdirectory) but would need restructuring for the Fabric native dbt job.
+- Fabric has a native **dbt Job** item (GA) with a managed runtime, so dbt Cloud is not required. Caveat: when the project comes from a GitHub repo, `dbt_project.yml` must be at the repo root. 2026-12-22: restructured so `dbt_project.yml` sits at the repo root with `model-paths: ["dbt/models"]`; the model files stay in `dbt/models/`. Now works for both the Fabric native dbt job and dbt Cloud.
 
 **dbt architecture options (decision point):**
 

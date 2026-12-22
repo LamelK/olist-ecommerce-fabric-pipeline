@@ -6,30 +6,36 @@ It reads Silver tables from the lakehouse (`olist_lakehouse.silver.*`) with
 cross-database three-part names, and writes the Gold tables into the
 `gold` schema of the Warehouse.
 
+`dbt_project.yml` sits at the repo root because the Fabric native dbt job
+requires it there. The model files stay under `dbt/models/`.
+
 ## What is inside
 
-- `models/sources/silver.yml` - the Silver tables as dbt sources.
-- `models/gold/dim_*.sql` - the dimensions (SCD Type 1, incremental upsert).
-- `models/gold/fact_*.sql` - the facts (incremental upsert by key).
-- `models/gold/gold.yml` - dbt tests (unique, not_null, relationships).
+- `dbt/models/sources/silver.yml` - the Silver tables as dbt sources.
+- `dbt/models/gold/dim_*.sql` - the dimensions (SCD Type 1, incremental upsert).
+- `dbt/models/gold/fact_*.sql` - the facts (incremental upsert by key).
+- `dbt/models/gold/gold.yml` - dbt tests (unique, not_null, relationships).
 
 ## How to run it
 
-dbt Core does not support Python 3.14 yet, so the easiest path is dbt Cloud.
+The simplest path is the Fabric native dbt job, no external account needed.
 
-### dbt Cloud (recommended)
+### Fabric native dbt job (recommended)
+
+1. In the workspace: New -> dbt job.
+2. Connect it to this GitHub repo. Fabric needs a classic personal access
+   token (PAT) for GitHub authentication.
+3. Set the target: adapter Fabric Data Warehouse, your Warehouse, schema `gold`.
+4. Command: `dbt build` (runs the models, then the tests).
+5. Run it. Optionally trigger it from a pipeline with the dbt job activity.
+
+### dbt Cloud (alternative)
 
 1. Create a free account at https://cloud.getdbt.com.
-2. Create a project and connect it to this GitHub repo.
-3. Add a **Fabric** connection (the dbt-fabric adapter):
-   - Server: the Warehouse SQL connection string (host is like
-     `xxx.datawarehouse.fabric.microsoft.com`).
-   - Database: the Warehouse name.
-   - Authentication: Microsoft Entra ID (service principal or user).
-4. Set the target schema to `gold` (the dbt_project.yml also sets it).
-5. Create a job with commands: `dbt build` (runs models and tests).
-6. Run the job. Optionally trigger it from the Fabric pipeline with the
-   **dbt job** activity.
+2. Create a project and connect it to this GitHub repo (a subdirectory works).
+3. Add a Fabric connection (dbt-fabric): server, Warehouse name, Entra auth.
+4. Set the target schema to `gold`.
+5. Create a job with `dbt build` and run it.
 
 ### dbt Core (later, needs Python 3.11 or 3.12)
 

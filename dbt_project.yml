@@ -6,11 +6,13 @@ config-version: 2
 # In dbt Core this name must match an entry in profiles.yml.
 profile: 'olist_gold'
 
-model-paths: ["models"]
-test-paths: ["tests"]
-seed-paths: ["seeds"]
-macro-paths: ["macros"]
-snapshot-paths: ["snapshots"]
+# The dbt_project.yml sits at the repo root because the Fabric native dbt
+# job requires it there. The model files stay in the dbt/ folder.
+model-paths: ["dbt/models"]
+test-paths: ["dbt/tests"]
+seed-paths: ["dbt/seeds"]
+macro-paths: ["dbt/macros"]
+snapshot-paths: ["dbt/snapshots"]
 
 # Every model lands in the gold schema of the target Warehouse.
 models:
