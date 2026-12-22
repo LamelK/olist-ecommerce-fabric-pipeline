@@ -195,6 +195,19 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 - Fabric Warehouse type notes: use `VARCHAR`, not `NVARCHAR` (Fabric `VARCHAR` is UTF-8, so Portuguese accents are safe). `DATETIME2` must have a precision, e.g. `DATETIME2(6)`. `VARCHAR(MAX)` is allowed (16 MB limit).
 - Verified baseline (2017-06-30): total_revenue 2,461,605.22, total_items_freight 2,414,277.14. 14,939 orders have revenue, 14,743 have items, 13,097 have delivery_days. Gold counts equal Silver counts.
 
+**dbt (started 2026-12-22):**
+
+- A dbt project now lives in the repo under `dbt/`: `dbt_project.yml`, sources (`models/sources/silver.yml` pointing at `olist_lakehouse.silver.*` cross-database), 9 Gold models (`dim_date`, `dim_customers`, `dim_sellers`, `dim_products`, `dim_ipca`, and the 4 facts), and tests (`models/gold/gold.yml` with `unique`, `not_null`, `relationships`).
+- The Gold models use `incremental` + `unique_key` (dbt writes the MERGE, so it is upsert, not truncate). `dim_date` is `table` materialized.
+- Fabric adapters (verified from the dbt Job docs): `dbt-fabric` 1.10.0 for the Warehouse (T-SQL), and `dbt-fabricspark` 1.12.2 for the Lakehouse (Spark). Both are official Microsoft adapters.
+- Fabric has a native **dbt Job** item (GA) with a managed runtime, so dbt Cloud is not required. Caveat: when the project comes from a GitHub repo, `dbt_project.yml` must be at the repo root. Our project is in `dbt/`, so it works for dbt Cloud (which allows a subdirectory) but would need restructuring for the Fabric native dbt job.
+
+**dbt architecture options (decision point):**
+
+- Option A: Silver = Spark notebook (current), Gold = dbt-fabric. Working today.
+- Option B: Silver = dbt-fabricspark (Spark SQL models), Gold = dbt-fabric. dbt across both layers, two adapters. More impressive, but a migration: rewrite `nb_silver`'s cleaning as Spark SQL models and move the watermark logic to dbt incremental. Under consideration.
+- Option C: Silver = dbt-fabric (move Silver to the Warehouse, T-SQL). Loses Spark.
+
 **Fabric rules we settled on:**
 
 - Parameters: `@pipeline().parameters.X` (X must be in the Parameters tab). Variables: `@variables('X')` (X must be in the Variables tab). Never mix. In text fields (query, folder path) wrap as `@{ ... }`.
@@ -205,6 +218,7 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 
 - Source: current max `2017-06-30` (baseline, restarted 2026-12-22). Each next month: `python olist_operations\run_batch_load.py` (no cutoff), Run `pl_olist_ingest`, then Run `nb_silver`.
 - **Next: external sources.** Fetch Nager.Date holidays (fills `dim_date.is_holiday` and `holiday_name`) and IBGE IPCA (a `dim_ipca` table for inflation-adjusted revenue). Then Power BI.
+- **dbt decision:** Gold is already in dbt (`dbt/` project). Decide whether to migrate Silver to `dbt-fabricspark` (Option B in the dbt section). If yes, restructure the project so `dbt_project.yml` sits at the repo root for the Fabric native dbt job, and rewrite `nb_silver`'s cleaning as Spark SQL models.
 - DQ assertions are done (29 checks in `nb_silver`, all PASS). `nb_silver` not yet wired into the pipeline (run by hand after the pipeline). If Condition and schedule trigger are still open.
 - Optional later: metadata route (`load_config` + Lookup + If Condition), native Delta partitioning (dropped: data is small), schedule trigger.
 - Fabric capacity: the trial is F4 = 8 Spark vCores = one Medium notebook at a time. Notebook HTTP 430 `TooManyRequestsForCapacity` = cancel a stuck job in Monitoring hub, wait a minute, run again. `nb_silver` is the only Spark job (Bronze is Spark-free, Gold will be T-SQL). Use the starter pool, run one Spark job at a time, stop idle sessions.
