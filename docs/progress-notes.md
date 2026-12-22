@@ -172,14 +172,28 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 - Source restarted from baseline on 2026-12-22 (fresh start with the new design). Current: source, Bronze and Silver are all at `2017-06-30` (orders 14,940).
 - Spark capacity: the trial is F4 = 4 capacity units = 8 Spark vCores = one Medium node. Only one notebook can run at a time; a second gets HTTP 430. `nb_silver` is the only Spark job left (Bronze is Spark-free, Gold will be T-SQL), so the workspace default pool is the starter pool (Medium, fast start). Stop idle sessions and run one Spark job at a time. A custom Small pool fits two notebooks but starts in ~3 min and is 2x slower.
 
-**Gold layer plan (next):**
+**Gold layer (built 2026-12-22):**
 
 - Home: the Fabric Warehouse, `gold` schema, built with T-SQL. Silver stays in the lakehouse; Gold reads Silver with cross-database queries (`olist_lakehouse.silver.<table>`).
 - Model: star schema (fact constellation). Dimensions: `dim_customers`, `dim_sellers`, `dim_products` (category translation folded in as `category_name_english`), `dim_date`. Facts: `fact_orders`, `fact_order_items`, `fact_order_payments`, `fact_order_reviews`. Facts stay separate (items, payments, reviews are many-per-order).
 - `dim_date`: one row per day, `date_key` = YYYYMMDD, plus year, quarter, month, day, weekday, weekend, and later `is_holiday` from Nager.Date. Range 2016-09-01 to 2018-10-31. A date dimension is standard Kimball practice (common, not mandatory). Zero-order months need a query that starts from `dim_date` and LEFT JOINs the fact.
 - `fact_orders` gets the calculated columns: `revenue_amount` = SUM of `order_payments.payment_value`, `item_total` = SUM of `order_items.price + freight_value`, `delivery_days` = delivered - approved. The `canceled` / `unavailable` revenue rule from the validation doc applies here.
 - `fact_orders` stores `order_date_key` (purchase date) pointing to `dim_date`. The other order dates (approved, shipped, delivered, estimated) stay as timestamps in the fact for now. Role-playing `dim_date` keys (approval_date_key, shipping_date_key, delivery_date_key, estimated_delivery_date_key) are the proper Kimball pattern if we later want to slice by those dates.
-- Load pattern: Delta MERGE by key (dimensions by natural key, facts by order_id / composite keys), same idempotent idea as Silver.
+- Load pattern: first load was plain INSERT from Silver (cross-database three-part names). For re-runs, MERGE by key or TRUNCATE + re-INSERT (Gold rebuilds from Silver, which is already idempotent). Dimensions keyed by natural key; facts by order_id / composite keys.
+
+**Gold schema (columns and baseline counts):**
+
+- `dim_date(date_key INT, full_date DATE, year SMALLINT, quarter TINYINT, month TINYINT, month_name VARCHAR(20), day TINYINT, day_of_week TINYINT, day_name VARCHAR(20), is_weekend TINYINT)`. 791 rows, 2016-09-01 to 2018-10-31. `is_holiday` and `holiday_name` come later from Nager.Date.
+- `dim_customers(customer_id, customer_unique_id, zip_code_prefix, city, state)`. 14,940 rows at baseline.
+- `dim_sellers(seller_id, zip_code_prefix, city, state)`. 1,013 at baseline.
+- `dim_products(product_id, category_name, category_name_english, name_length, description_length, photos_qty, weight_g, length_cm, height_cm, width_cm)`. 7,045 at baseline.
+- `fact_orders(order_id, customer_id, order_date_key, status, final_status, approved_at, shipped_at, delivered_at, estimated_delivery_at, item_total, revenue_amount, delivery_days)`. 14,940 at baseline. `order_date_key` = created_at as YYYYMMDD. `revenue_amount` = SUM of payments, `item_total` = SUM of price + freight, `delivery_days` = delivered - approved.
+- `fact_order_items(order_id, order_item_id, product_id, seller_id, price, freight_value, line_total)`. 16,679 at baseline. `line_total` = price + freight.
+- `fact_order_payments(order_id, payment_sequential, payment_type, payment_installments, payment_value)`. 15,870 at baseline.
+- `fact_order_reviews(review_id, order_id, review_score, comment_title, comment_message, answered_at)`. 13,663 at baseline.
+- Keys: dimensions by natural key (customer_id, seller_id, product_id, date_key); facts by order_id (orders) and composite keys (items: order_id + order_item_id, payments: order_id + payment_sequential, reviews: review_id + order_id).
+- Fabric Warehouse type notes: use `VARCHAR`, not `NVARCHAR` (Fabric `VARCHAR` is UTF-8, so Portuguese accents are safe). `DATETIME2` must have a precision, e.g. `DATETIME2(6)`. `VARCHAR(MAX)` is allowed (16 MB limit).
+- Verified baseline (2017-06-30): total_revenue 2,461,605.22, total_items_freight 2,414,277.14. 14,939 orders have revenue, 14,743 have items, 13,097 have delivery_days. Gold counts equal Silver counts.
 
 **Fabric rules we settled on:**
 
@@ -190,7 +204,7 @@ Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verifie
 **Next time (in order):**
 
 - Source: current max `2017-06-30` (baseline, restarted 2026-12-22). Each next month: `python olist_operations\run_batch_load.py` (no cutoff), Run `pl_olist_ingest`, then Run `nb_silver`.
-- **Next: Gold layer** in the Warehouse (star schema / fact constellation, T-SQL). See the Gold plan above. Then external sources (IBGE IPCA, Nager.Date holidays) and Power BI.
+- **Next: external sources.** Fetch Nager.Date holidays (fills `dim_date.is_holiday` and `holiday_name`) and IBGE IPCA (a `dim_ipca` table for inflation-adjusted revenue). Then Power BI.
 - DQ assertions are done (29 checks in `nb_silver`, all PASS). `nb_silver` not yet wired into the pipeline (run by hand after the pipeline). If Condition and schedule trigger are still open.
 - Optional later: metadata route (`load_config` + Lookup + If Condition), native Delta partitioning (dropped: data is small), schedule trigger.
 - Fabric capacity: the trial is F4 = 8 Spark vCores = one Medium notebook at a time. Notebook HTTP 430 `TooManyRequestsForCapacity` = cancel a stuck job in Monitoring hub, wait a minute, run again. `nb_silver` is the only Spark job (Bronze is Spark-free, Gold will be T-SQL). Use the starter pool, run one Spark job at a time, stop idle sessions.
