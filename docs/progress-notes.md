@@ -1,4 +1,4 @@
-# Progress notes - where we are (updated 2026-12-20)
+# Progress notes - where we are (updated 2026-12-22)
 
 Read this first when continuing the work in a new chat. Then read [README.md](../README.md) and
 [working-preferences.md](working-preferences.md) (working rules: simple English, no em dashes,
@@ -14,11 +14,11 @@ no repo bloat, ask before adding files).
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
 - **Source schema is now `olist`** (not `public`), changed 2026-12-21. The script runs `SET search_path TO olist, public` on every connection.
-- Source was replayed after the schema change, one month at a time: baseline `2017-06-30` (14,940 orders), `2017-07-31` (18,966 visible: 4,026 inserted, 1,053 updated). Source max = `2017-07-31`.
-- **Bronze pipeline `pl_olist_ingest` is complete and automatic:** two lookups (watermark from `pipeline_control`, source date from PostgreSQL `olist.load_runs`), ForEach copy of 7 tables + full `category_translations`, then the `UpdateControl` notebook advances the watermark. **No dates are typed in Fabric.**
-- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. Folders: `load_date=2017-06-30` (baseline, 14,940 orders) and `load_date=2017-07-31` (July change rows only, 5,079 order rows: 4,026 new + 1,053 updated).
-- **Silver is built and verified** (`nb_silver`, Delta tables in lakehouse Tables): `silver_orders`, `silver_order_items`, `silver_order_payments`, `silver_order_reviews`, `silver_customers`, `silver_sellers`, `silver_products`, `silver_category_translations`, plus `silver_watermark`. After July: orders 18,966 (14,940 + 4,026; the 1,053 updated were updated in place), order_items 21,198, order_payments 20,187, order_reviews 17,166, customers 18,966, sellers 1,128, products 8,461, category_translations 71. All match the source. Silver watermark = `2017-07-31`.
-- **Next: Gold** (star schema, Delta MERGE by key), external sources (IPCA, holidays), Power BI. Optional: add `nb_silver` as a pipeline activity after `UpdateControl`; If Condition; schedule trigger.
+- Source: restarted from baseline again on 2026-12-22. Current source max = `2017-06-30` (14,940 orders). Replay rule: first run with `--cutoff 2017-06-30`, then one month at a time with no cutoff.
+- **Bronze pipeline `pl_olist_ingest` is complete, automatic and Spark-free:** two lookups (watermark from `pipeline_control`, source date from PostgreSQL `olist.load_runs`), ForEach copy of 7 tables + full `category_translations`, then a **Script activity** advances the watermark in the Warehouse. **No dates are typed in Fabric.**
+- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. 2026-12-22: restarted from baseline, so Bronze is back to `load_date=2017-06-30` only (baseline, 14,940 orders).
+- **Silver is built and verified** (`nb_silver`, Delta tables in the lakehouse `silver` schema): `silver.orders`, `silver.order_items`, `silver.order_payments`, `silver.order_reviews`, `silver.customers`, `silver.sellers`, `silver.products`, `silver.category_translations`, plus `silver.watermark` and `silver.dq_results`. 2026-12-22: rebuilt in the `silver` schema and a DQ cell added (29 checks, all PASS). Current state is the baseline: orders 14,940, watermark `2017-06-30`.
+- **Next: Gold** in the Fabric Warehouse (star schema, T-SQL, Delta MERGE by key), then external sources (IPCA, holidays), then Power BI. See the Gold plan in the Fabric phase section.
 
 ## Scope
 
@@ -108,7 +108,7 @@ Schema and ERD: [local-db-schema.md](local-db-schema.md)
 
 ## Fabric phase - in progress
 
-Where we are in Fabric (updated 2026-12-21): Bronze and Silver built and verified; Gold is next.
+Where we are in Fabric (updated 2026-12-22): Bronze and Silver built and verified (with schemas and DQ); Gold is next.
 
 **Built in the workspace `olist-ecommerce-fabric`:**
 
@@ -162,6 +162,25 @@ Where we are in Fabric (updated 2026-12-21): Bronze and Silver built and verifie
 - Not yet done for Silver: data-quality assertions (validation doc section 4) not written into the notebook yet; `nb_silver` not yet added as a pipeline activity (run by hand after the pipeline).
 - Bronze facts learned for the record: source CSV numbers arrive as float/real and some ids as text; the engine writes timestamps as text (`created_at TEXT`); Bronze therefore has string dates and Silver casts them. Bronze holds one version per record per month (month-end state); intra-month changes are not rows, but `approved_at`/`shipped_at`/`delivered_at` carry the dates. Olist CSVs: only `orders` and `order_reviews` change in the engine; every other table is insert-only. Duplicate `review_id` in the CSV (814) is why the review key is (review_id, order_id).
 
+**Changes on 2026-12-22:**
+
+- Lakehouse schemas turned on for `olist_lakehouse`. Silver tables moved from `silver_<table>` names to a `silver` schema (`silver.orders`, `silver.customers`, ...). `nb_silver` now writes `silver.<table>`, and the watermark is `silver.watermark`.
+- A **Fabric Warehouse** was created for control tables now and Gold later. `pipeline_control` moved there (in `dbo`), and the Bronze `UpdateControl` notebook was replaced by a **Script activity** (T-SQL `UPDATE`). The Bronze pipeline is now Spark-free: lookups + copies + one Script. The `nb_update_watermark` notebook is unused.
+  - Lesson: the Script activity cannot connect to a lakehouse (only Warehouse, SQL database, PostgreSQL, SQL Server, and similar). That is why the control table moved to the Warehouse.
+  - Notebook bug to remember: `UPDATE ... WHERE pipeline_name = 'olist_ingest'` changes 0 rows if the row was recreated wrong. The seed row must exist with `pipeline_name = 'olist_ingest'`.
+- **DQ assertions added to `nb_silver`** as a third cell. 29 checks, all PASS: primary keys unique + not null for all 8 tables, six foreign-key orphan checks, value sanity (money >= 0, review_score in 1..5). Results written to `silver.dq_results` with `load_date` and `checked_at`. Cleaning vs assertions: cleaning fixes form (in `clean()`), assertions check rules. Never auto-fix a failed rule; fix the source and re-run.
+- Source restarted from baseline on 2026-12-22 (fresh start with the new design). Current: source, Bronze and Silver are all at `2017-06-30` (orders 14,940).
+- Spark capacity: the trial is F4 = 4 capacity units = 8 Spark vCores = one Medium node. Only one notebook can run at a time; a second gets HTTP 430. `nb_silver` is the only Spark job left (Bronze is Spark-free, Gold will be T-SQL), so the workspace default pool is the starter pool (Medium, fast start). Stop idle sessions and run one Spark job at a time. A custom Small pool fits two notebooks but starts in ~3 min and is 2x slower.
+
+**Gold layer plan (next):**
+
+- Home: the Fabric Warehouse, `gold` schema, built with T-SQL. Silver stays in the lakehouse; Gold reads Silver with cross-database queries (`olist_lakehouse.silver.<table>`).
+- Model: star schema (fact constellation). Dimensions: `dim_customers`, `dim_sellers`, `dim_products` (category translation folded in as `category_name_english`), `dim_date`. Facts: `fact_orders`, `fact_order_items`, `fact_order_payments`, `fact_order_reviews`. Facts stay separate (items, payments, reviews are many-per-order).
+- `dim_date`: one row per day, `date_key` = YYYYMMDD, plus year, quarter, month, day, weekday, weekend, and later `is_holiday` from Nager.Date. Range 2016-09-01 to 2018-10-31. A date dimension is standard Kimball practice (common, not mandatory). Zero-order months need a query that starts from `dim_date` and LEFT JOINs the fact.
+- `fact_orders` gets the calculated columns: `revenue_amount` = SUM of `order_payments.payment_value`, `item_total` = SUM of `order_items.price + freight_value`, `delivery_days` = delivered - approved. The `canceled` / `unavailable` revenue rule from the validation doc applies here.
+- `fact_orders` stores `order_date_key` (purchase date) pointing to `dim_date`. The other order dates (approved, shipped, delivered, estimated) stay as timestamps in the fact for now. Role-playing `dim_date` keys (approval_date_key, shipping_date_key, delivery_date_key, estimated_delivery_date_key) are the proper Kimball pattern if we later want to slice by those dates.
+- Load pattern: Delta MERGE by key (dimensions by natural key, facts by order_id / composite keys), same idempotent idea as Silver.
+
 **Fabric rules we settled on:**
 
 - Parameters: `@pipeline().parameters.X` (X must be in the Parameters tab). Variables: `@variables('X')` (X must be in the Variables tab). Never mix. In text fields (query, folder path) wrap as `@{ ... }`.
@@ -170,11 +189,11 @@ Where we are in Fabric (updated 2026-12-21): Bronze and Silver built and verifie
 
 **Next time (in order):**
 
-- Source: done through `2017-07-31`. Each next month: `python olist_operations\run_batch_load.py` (no cutoff), Run `pl_olist_ingest`, then Run `nb_silver` (or add it as a pipeline activity).
-- **Next: Gold layer.** Star schema from Silver with Delta MERGE by key. Grain rules: keep `order_items`, `order_payments`, `order_reviews` as separate fact-style tables (never join all to orders at once). Then external sources (IBGE IPCA, Nager.Date holidays) and Power BI.
-- Not done yet: DQ assertions in Silver / `nb_silver` wired into the pipeline; If Condition; schedule trigger.
+- Source: current max `2017-06-30` (baseline, restarted 2026-12-22). Each next month: `python olist_operations\run_batch_load.py` (no cutoff), Run `pl_olist_ingest`, then Run `nb_silver`.
+- **Next: Gold layer** in the Warehouse (star schema / fact constellation, T-SQL). See the Gold plan above. Then external sources (IBGE IPCA, Nager.Date holidays) and Power BI.
+- DQ assertions are done (29 checks in `nb_silver`, all PASS). `nb_silver` not yet wired into the pipeline (run by hand after the pipeline). If Condition and schedule trigger are still open.
 - Optional later: metadata route (`load_config` + Lookup + If Condition), native Delta partitioning (dropped: data is small), schedule trigger.
-- Fabric capacity: a trial has a very small Spark pool. Notebook HTTP 430 `TooManyRequestsForCapacity` = cancel a stuck job in Monitoring hub, wait a minute, run again. Copy activities do not use Spark.
+- Fabric capacity: the trial is F4 = 8 Spark vCores = one Medium notebook at a time. Notebook HTTP 430 `TooManyRequestsForCapacity` = cancel a stuck job in Monitoring hub, wait a minute, run again. `nb_silver` is the only Spark job (Bronze is Spark-free, Gold will be T-SQL). Use the starter pool, run one Spark job at a time, stop idle sessions.
 - Fabric items live in Fabric, not in git. Repo changes are code/docs only.
 
 Fabric lessons from this session:
