@@ -14,7 +14,11 @@ seed-paths: ["dbt/seeds"]
 macro-paths: ["dbt/macros"]
 snapshot-paths: ["dbt/snapshots"]
 
-# Every model lands in the gold schema of the target Warehouse.
+# Silver models land in the silver schema (lakehouse), gold models in the
+# gold schema (Warehouse). Each dbt job runs one folder with its own adapter.
 models:
   olist_gold:
-    +schema: gold
+    silver:
+      +schema: silver
+    gold:
+      +schema: gold
