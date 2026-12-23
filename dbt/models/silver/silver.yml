@@ -1,0 +1,74 @@
+version: 2
+
+# Data quality tests for the Silver layer (run by dbt-fabricspark).
+# These replace the manual DQ cell in the old nb_silver notebook.
+
+models:
+  - name: orders
+    columns:
+      - name: order_id
+        tests:
+          - unique
+          - not_null
+
+  - name: customers
+    columns:
+      - name: customer_id
+        tests:
+          - unique
+          - not_null
+
+  - name: sellers
+    columns:
+      - name: seller_id
+        tests:
+          - unique
+          - not_null
+
+  - name: products
+    columns:
+      - name: product_id
+        tests:
+          - unique
+          - not_null
+
+  - name: category_translations
+    columns:
+      - name: category_name
+        tests:
+          - unique
+          - not_null
+
+  - name: order_items
+    columns:
+      - name: order_id
+        tests:
+          - relationships:
+              to: ref('orders')
+              field: order_id
+      - name: seller_id
+        tests:
+          - relationships:
+              to: ref('sellers')
+              field: seller_id
+      - name: product_id
+        tests:
+          - relationships:
+              to: ref('products')
+              field: product_id
+
+  - name: order_payments
+    columns:
+      - name: order_id
+        tests:
+          - relationships:
+              to: ref('orders')
+              field: order_id
+
+  - name: order_reviews
+    columns:
+      - name: order_id
+        tests:
+          - relationships:
+              to: ref('orders')
+              field: order_id
