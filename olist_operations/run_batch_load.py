@@ -615,6 +615,9 @@ def connect_db():
             password=settings["PGPASSWORD"],
             ssl_context=ssl.create_default_context(),
         )
+        # Our tables live in the "olist" schema. Set it per connection so
+        # it does not depend on the server's default search_path.
+        pg_connection.cursor().execute("SET search_path TO olist, public")
         print(f"Connected to PostgreSQL: {settings['PGHOST']} / {settings['PGDATABASE']}")
         return PostgresConnection(pg_connection)
 
