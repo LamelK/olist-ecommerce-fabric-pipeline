@@ -4,12 +4,16 @@ This folder is a Power BI Project (PBIP) that builds the MVP Olist sales report 
 
 ## How to open
 
-1. Open `OlistSales.pbip` in Power BI Desktop.
-2. If the tables show `Integrated Security not supported`, open **File -> Options and settings -> Data source settings**.
-3. Select the Fabric Warehouse endpoint, click **Edit Permissions**, then **Edit Credentials**.
-4. Choose **Organizational account**, sign in with the Fabric user, and click **Connect**.
-5. Click **Refresh** on the ribbon. The report visuals should load.
-6. Use **File -> Save As** to save a `.pbix`, or **Publish** to the Fabric workspace `olist-ecommerce-fabric`.
+Power BI Desktop stores connection credentials on the local PC. A PBIP does not contain them, so a fresh PC needs one connection first.
+
+1. In Power BI Desktop go to **Home -> Get data -> SQL Server**.
+2. Enter the Fabric Warehouse server and database below, choose **DirectQuery**, and click **OK**.
+3. Choose **Organizational account**, sign in with the Microsoft 365 work account that can access the Fabric workspace, then click **Connect**.
+4. Close that temporary report, then open `OlistSales.pbip` in Power BI Desktop. The model should now load using the saved Fabric credential.
+5. Check the `Sales Overview` page. If visuals are empty, click **Refresh**.
+6. Use **File -> Save As** to save a `.pbix` in this folder, or **Publish** to the Fabric workspace `olist-ecommerce-fabric`.
+
+If the model still shows `Integrated Security not supported`, open **File -> Options and settings -> Data source settings**, select the Warehouse endpoint, and use **Edit Credentials** to set the same **Organizational account**.
 
 The semantic model connects to the Warehouse SQL endpoint in DirectQuery mode:
 
@@ -26,8 +30,14 @@ schema   = gold
 - DAX measures: `Total Revenue`, `Total Orders`, `Avg Order Value`, `Avg Delivery Days`, `Total Item Value`.
 - One report page, `Sales Overview`, with four cards, a monthly revenue line chart, orders by status, and item value by product category.
 
+## Report file layout
+
+The report uses enhanced PBIR under `OlistSales.Report/definition`: `version.json`, `report.json`, `pages/pages.json`, one page folder, and one `visual.json` per visual. It includes the page `Sales Overview` with four cards, a monthly revenue line chart, orders by status, and item value by product category.
+
 ## Notes
 
+- Gold contains all historical orders loaded so far, not only the latest month. The line chart shows order months from each order's original purchase date.
+- `fact_orders.status` is the simulated lifecycle state. `fact_orders.final_status` is the original Olist CSV outcome. The orders-by-status chart uses `status`, so it does not represent cancellations correctly. Use `final_status` for real business outcomes. See [Order status columns](../docs/local-db-schema.md#order-status-columns).
 - IPCA is not included because only June and September 2017 are loaded.
 - Public holidays are not included yet.
 - Gold values used in the report reflect the last dbt run.
