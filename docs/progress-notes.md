@@ -1,4 +1,4 @@
-# Progress notes - where we are (updated 2026-12-22)
+# Progress notes - where we are (updated 2026-12-24)
 
 Read this first when continuing the work in a new chat. Then read [README.md](../README.md) and
 [working-preferences.md](working-preferences.md) (working rules: simple English, no em dashes,
@@ -19,6 +19,16 @@ no repo bloat, ask before adding files).
 - Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. 2026-12-22: restarted from baseline, so Bronze is back to `load_date=2017-06-30` only (baseline, 14,940 orders).
 - **Silver is built and verified** (`nb_silver`, Delta tables in the lakehouse `silver` schema): `silver.orders`, `silver.order_items`, `silver.order_payments`, `silver.order_reviews`, `silver.customers`, `silver.sellers`, `silver.products`, `silver.category_translations`, plus `silver.watermark` and `silver.dq_results`. 2026-12-22: rebuilt in the `silver` schema and a DQ cell added (29 checks, all PASS). Current state is the baseline: orders 14,940, watermark `2017-06-30`.
 - **Next: Gold** in the Fabric Warehouse (star schema, T-SQL, Delta MERGE by key), then external sources (IPCA, holidays), then Power BI. See the Gold plan in the Fabric phase section.
+
+## 2026-12-24: dbt Silver fixed, merge bug found, notebook fallback
+
+- **Fabric native dbt job ran Silver end-to-end** (adapter `dbt-fabricspark`, lakehouse `olist_lakehouse`, schema `silver`): 8 models + tests green on the first run (baseline 14,940 orders).
+- **GitHub connector gotcha:** the native dbt job's GitHub connection kept failing with `Failed to download dbt project ... Status: NotFound` even with a valid classic PAT and a public repo (even `dbt-labs/jaffle-shop-classic` failed identically). It started working after switching to a **fine-grained** PAT. The docs say "classic only", but this tenant accepted fine-grained. Keep the fine-grained token. Also: threads must be 1 on the F4 trial (HTTP 430 otherwise), and model selection goes in the Select field (`path:dbt/models/silver`), NOT as a named selector.
+- **dbt-fabricspark merge bug (the big one):** `incremental_strategy='merge'` silently falls back to `append` unless `file_format='delta'` is set. Symptom: the second run duplicated rows (orders 14,940 -> 20,137; category_translations 71 -> 142 and its `unique` test failed). Fix: added `file_format='delta'` AND a `ROW_NUMBER()` dedup (latest `load_date` per unique key) to all 8 Silver models so full refresh is also correct. Commit `a510e7c` on `dev`.
+- **Full refresh vs incremental:** full refresh = drop + rebuild (runs the dedup); incremental = merge only new `load_date` partitions (partition pruning, no full rescan). Both paths now give the same result.
+- **Bronze is natively partitioned by `load_date`** (verified: `DESCRIBE DETAIL` shows `partitionColumns=[load_date]`; `SHOW PARTITIONS` shows `2017-06-30` and `2017-07-31`). 8 Delta tables in the `bronze` schema.
+- **Fallback decided:** tired of the native dbt job; can run `dbt-fabricspark` inside a Fabric notebook instead (`method: session`, `authentication: fabric_notebook`): pip install `dbt-fabricspark[spark]`, download the repo zip from GitHub, write `profiles.yml`, run via `dbtRunner`. Or the simpler path: a paste-SQL notebook doing `CREATE OR REPLACE TABLE silver.*` with the same clean + dedup logic.
+- **Silver expected counts now** (source at `2017-07-31`): orders 18,966, category_translations 71; baseline was 14,940 orders at `2017-06-30`.
 
 ## Scope
 
