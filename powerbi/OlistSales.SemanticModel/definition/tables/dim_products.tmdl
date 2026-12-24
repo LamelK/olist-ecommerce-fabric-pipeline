@@ -86,7 +86,7 @@ table dim_products
 		mode: directQuery
 		source =
 				let
-				    Source = Sql.Database(FabricServer, FabricDatabase, [Authentication="Organizational"]),
+				    Source = Sql.Database(FabricServer, FabricDatabase),
 				    gold_dim_products = Source{[Schema="gold",Item="dim_products"]}[Data]
 				in
 				    gold_dim_products

@@ -122,7 +122,7 @@ table fact_orders
 		mode: directQuery
 		source =
 				let
-				    Source = Sql.Database(FabricServer, FabricDatabase, [Authentication="Organizational"]),
+				    Source = Sql.Database(FabricServer, FabricDatabase),
 				    gold_fact_orders = Source{[Schema="gold",Item="fact_orders"]}[Data]
 				in
 				    gold_fact_orders
