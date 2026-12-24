@@ -38,7 +38,7 @@ SELECT
     delivered_at,
     estimated_delivery_at,
     load_date,
-    SYSUTCDATETIME() AS ingestion_timestamp
+    CAST(SYSUTCDATETIME() AS DATETIME2(6)) AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}
