@@ -1,0 +1,75 @@
+table fact_order_items
+	lineageTag: abb8d5e9-9edc-5777-ba47-f36700a5640b
+	sourceLineageTag: 1b56f845-e7fa-52a9-8901-c884d93fd447
+
+	measure 'Total Item Value' = SUM(fact_order_items[line_total])
+		formatString: #,0.00
+		lineageTag: 4ed29fbc-fecb-5c0a-bb16-070a68e0c9a7
+		dataCategory: Uncategorized
+
+	column order_id
+		dataType: string
+		lineageTag: d025e773-86de-5522-af1b-456d61c45eb8
+		summarizeBy: none
+		sourceColumn: order_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column order_item_id
+		dataType: int64
+		lineageTag: feebe07b-a2f6-5282-903d-6f2ee0c79869
+		summarizeBy: none
+		sourceColumn: order_item_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column product_id
+		dataType: string
+		lineageTag: 713d907a-4f9f-5f81-9e35-e5f0d0d36a3d
+		summarizeBy: none
+		sourceColumn: product_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column seller_id
+		dataType: string
+		lineageTag: b6b4d771-4ea5-5244-9738-ad65e52dc96b
+		summarizeBy: none
+		sourceColumn: seller_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column price
+		dataType: decimal
+		lineageTag: d8566676-08c0-5171-b09f-89b01ae1d6d7
+		summarizeBy: sum
+		sourceColumn: price
+
+		annotation SummarizationSetBy = Automatic
+
+	column freight_value
+		dataType: decimal
+		lineageTag: 1945149b-016b-5023-8242-1cd773f2c40e
+		summarizeBy: sum
+		sourceColumn: freight_value
+
+		annotation SummarizationSetBy = Automatic
+
+	column line_total
+		dataType: decimal
+		lineageTag: 8806efae-baf8-5f1e-ae6e-c349a05452bb
+		summarizeBy: sum
+		sourceColumn: line_total
+
+		annotation SummarizationSetBy = Automatic
+
+	partition fact_order_items = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_fact_order_items = Source{[Schema="gold",Item="fact_order_items"]}[Data]
+				in
+				    gold_fact_order_items
+
+	annotation PBI_ResultType = Table
