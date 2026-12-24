@@ -138,6 +138,32 @@ also holds the current as-of date of the database (`cutoff_date`).
 
 ---
 
+## Order status columns
+
+The Olist orders CSV has only **one** status column: `order_status`.
+
+Our `orders` table has **two** status columns, and they mean different things:
+
+| Column | Where it comes from | What it means | Example |
+|---|---|---|---|
+| `final_status` | Copied unchanged from CSV `order_status` | The real outcome Olist recorded for the order | `delivered`, `shipped`, `canceled`, `unavailable`, `invoiced`, `processing`, `created`, `approved` |
+| `status` | Created by `run_batch_load.py` from milestone dates as of the cutoff | The simulated operational state at that point in time | `created`, `approved`, `shipped`, `delivered` |
+
+The simulation builds `status` in this order:
+
+1. `delivered_at` has been reached -> `delivered`
+2. otherwise `shipped_at` has been reached -> `shipped`
+3. otherwise `approved_at` has been reached -> `approved`
+4. otherwise -> `created`
+
+`status` changes when a later milestone enters the cutoff. `final_status` never changes.
+
+Example: Olist marks an order `canceled`, but the CSV has no cancellation timestamp and the order has no approved, shipped or delivered dates. Then `final_status = 'canceled'` while the simulated `status = 'created'`. The simulation cannot know when the cancellation happened, but `final_status` preserves the original outcome.
+
+Use `final_status` for business reporting, such as delivered versus canceled orders. Use `status` only for the simulated month-by-month lifecycle. Both columns flow unchanged from source `orders` through Silver into `gold.fact_orders`.
+
+---
+
 ## How the tables link
 
 | Parent | Child | Key | Meaning |

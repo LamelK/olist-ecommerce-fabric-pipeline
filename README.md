@@ -167,7 +167,7 @@ Each run rebuilds the as-of state for the cutoff and writes only the differences
 Schema and ERD: [docs/local-db-schema.md](docs/local-db-schema.md)
 
 - **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available).
-- **Trade-off:** simulation, not real-time. Rows change only when their real timestamp falls inside the batch's month. Cancelled/unavailable orders have no cancel timestamp; `final_status` keeps the original Olist status.
+- **Trade-off:** simulation, not real-time. Rows change only when their real timestamp falls inside the batch's month. The Olist CSV has one status column, `order_status`. Our source table has two: `final_status` copies the original CSV outcome, including `canceled` and `unavailable`, while `status` is rebuilt from milestone dates for the simulation. `canceled` and `unavailable` orders have no cancel timestamp, so their simulated `status` stays at the last milestone reached. See [Order status columns](docs/local-db-schema.md#order-status-columns).
 - **Not loaded:** `olist_geolocation_dataset.csv` is copied to blob but not mapped (no order timestamp; lookup data for Bronze/Silver).
 - **Storage firewall note:** the storage account `olistdata` allows public network access from all networks. The container is still private, needs the key and only accepts TLS. Production hardening would be private endpoints and selected networks only.
 

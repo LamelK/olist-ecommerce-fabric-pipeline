@@ -1,6 +1,9 @@
 {{ config(materialized='incremental', unique_key='order_id') }}
 
 -- Order fact, one row per order.
+-- status is the simulated lifecycle state rebuilt from milestone dates;
+-- final_status is the original Olist order_status from the CSV, including
+-- outcomes such as canceled and unavailable that have no event timestamp.
 -- Items and payments are aggregated separately, then joined once, so
 -- nothing gets multiplied (grain rule).
 
