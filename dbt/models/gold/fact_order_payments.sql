@@ -8,4 +8,4 @@ SELECT
     payment_type,
     payment_installments,
     payment_value
-FROM {{ source('silver', 'order_payments') }}
+FROM {{ ref('order_payments') }}

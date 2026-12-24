@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key=['order_id', 'payment_sequential'], incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key=['order_id', 'payment_sequential'], incremental_strategy='merge') }}
 
 -- Silver order payments: clean strings, cast money to decimal(10,2)
 -- (keep only the latest version per order_id + payment_sequential).
@@ -10,8 +10,8 @@ WITH cleaned AS (
         NULLIF(TRIM(payment_type), '')        AS payment_type,
         payment_installments,
         CAST(payment_value AS DECIMAL(10, 2)) AS payment_value,
-        TO_TIMESTAMP(created_at)              AS created_at,
-        TO_TIMESTAMP(updated_at)              AS updated_at,
+        TRY_CONVERT(DATETIME2(6), created_at) AS created_at,
+        TRY_CONVERT(DATETIME2(6), updated_at) AS updated_at,
         load_date
     FROM {{ source('bronze', 'order_payments') }}
 ),
@@ -32,7 +32,7 @@ SELECT
     created_at,
     updated_at,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}

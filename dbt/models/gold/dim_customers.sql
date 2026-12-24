@@ -8,4 +8,4 @@ SELECT
     zip_code_prefix,
     city,
     state
-FROM {{ source('silver', 'customers') }}
+FROM {{ ref('customers') }}

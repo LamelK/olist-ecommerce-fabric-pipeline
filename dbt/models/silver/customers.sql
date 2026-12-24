@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key='customer_id', incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key='customer_id', incremental_strategy='merge') }}
 
 -- Silver customers: clean strings, standardize city and state
 -- (keep only the latest version per customer_id).
@@ -8,10 +8,11 @@ WITH cleaned AS (
         NULLIF(TRIM(customer_id), '')        AS customer_id,
         NULLIF(TRIM(customer_unique_id), '') AS customer_unique_id,
         NULLIF(TRIM(zip_code_prefix), '')    AS zip_code_prefix,
-        INITCAP(NULLIF(TRIM(city), ''))      AS city,
+        UPPER(LEFT(NULLIF(TRIM(city), ''), 1)) +
+            LOWER(SUBSTRING(NULLIF(TRIM(city), ''), 2, LEN(NULLIF(TRIM(city), '')))) AS city,
         UPPER(NULLIF(TRIM(state), ''))       AS state,
-        TO_TIMESTAMP(created_at)             AS created_at,
-        TO_TIMESTAMP(updated_at)             AS updated_at,
+        TRY_CONVERT(DATETIME2(6), created_at) AS created_at,
+        TRY_CONVERT(DATETIME2(6), updated_at) AS updated_at,
         load_date
     FROM {{ source('bronze', 'customers') }}
 ),
@@ -32,7 +33,7 @@ SELECT
     created_at,
     updated_at,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}

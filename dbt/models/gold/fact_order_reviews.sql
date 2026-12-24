@@ -10,4 +10,4 @@ SELECT
     comment_title,
     comment_message,
     answered_at
-FROM {{ source('silver', 'order_reviews') }}
+FROM {{ ref('order_reviews') }}

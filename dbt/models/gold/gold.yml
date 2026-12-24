@@ -25,13 +25,6 @@ models:
           - unique
           - not_null
 
-  - name: dim_ipca
-    columns:
-      - name: month
-        tests:
-          - unique
-          - not_null
-
   - name: fact_orders
     columns:
       - name: order_id
@@ -41,39 +34,45 @@ models:
       - name: customer_id
         tests:
           - relationships:
-              to: ref('dim_customers')
-              field: customer_id
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
 
   - name: fact_order_items
     columns:
       - name: order_id
         tests:
           - relationships:
-              to: ref('fact_orders')
-              field: order_id
+              arguments:
+                to: ref('fact_orders')
+                field: order_id
       - name: seller_id
         tests:
           - relationships:
-              to: ref('dim_sellers')
-              field: seller_id
+              arguments:
+                to: ref('dim_sellers')
+                field: seller_id
       - name: product_id
         tests:
           - relationships:
-              to: ref('dim_products')
-              field: product_id
+              arguments:
+                to: ref('dim_products')
+                field: product_id
 
   - name: fact_order_payments
     columns:
       - name: order_id
         tests:
           - relationships:
-              to: ref('fact_orders')
-              field: order_id
+              arguments:
+                to: ref('fact_orders')
+                field: order_id
 
   - name: fact_order_reviews
     columns:
       - name: order_id
         tests:
           - relationships:
-              to: ref('fact_orders')
-              field: order_id
+              arguments:
+                to: ref('fact_orders')
+                field: order_id

@@ -7,28 +7,31 @@ no repo bloat, ask before adding files).
 ## How to continue in a new chat (short version)
 
 - We finished the **operations engine** phase on 2026-12-19. The next phase is **Fabric**.
-- GitHub branch `dev` is up to date. The repo has no local changes.
+- GitHub branch `dev` is up to date. Local uncommitted edits from 2026-12-24: dbt Silver test warning fix and these progress notes.
 - Azure: resource group `rg-olist-ecommerce-ops`, South Africa North. Storage `olistdata`, Postgres `olist-source-db`. **No Azure Function**: the Function App was deleted on 2026-12-20, the operations engine is run from the PC with the Python script.
 - Azure PostgreSQL is the "external source" that the Fabric pipeline reads from. Its `public` schema was wiped on 2026-12-20 to start again: run the baseline first.
 - Local `.env` in the **project root** (gitignored) has the 6 settings: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. Moved from `data/.env` on 2026-12-20 (the script now reads `PROJECT_ROOT/.env`).
 - The user has a **Fabric trial** (registered with an Azure-created user).
 - Fabric: workspace `olist-ecommerce-fabric` and lakehouse `olist_lakehouse` are created. A PostgreSQL connection to `olist-source-db` was made (SSL must be Require).
 - **Source schema is now `olist`** (not `public`), changed 2026-12-21. The script runs `SET search_path TO olist, public` on every connection.
-- Source: restarted from baseline again on 2026-12-22. Current source max = `2017-06-30` (14,940 orders). Replay rule: first run with `--cutoff 2017-06-30`, then one month at a time with no cutoff.
+- Source: restarted from baseline again on 2026-12-22. Current source max = `2017-07-31` (18,966 orders). Replay rule: first run with `--cutoff 2017-06-30`, then one month at a time with no cutoff.
 - **Bronze pipeline `pl_olist_ingest` is complete, automatic and Spark-free:** two lookups (watermark from `pipeline_control`, source date from PostgreSQL `olist.load_runs`), ForEach copy of 7 tables + full `category_translations`, then a **Script activity** advances the watermark in the Warehouse. **No dates are typed in Fabric.**
-- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. 2026-12-22: restarted from baseline, so Bronze is back to `load_date=2017-06-30` only (baseline, 14,940 orders).
-- **Silver is built and verified** (`nb_silver`, Delta tables in the lakehouse `silver` schema): `silver.orders`, `silver.order_items`, `silver.order_payments`, `silver.order_reviews`, `silver.customers`, `silver.sellers`, `silver.products`, `silver.category_translations`, plus `silver.watermark` and `silver.dq_results`. 2026-12-22: rebuilt in the `silver` schema and a DQ cell added (29 checks, all PASS). Current state is the baseline: orders 14,940, watermark `2017-06-30`.
+- Bronze files: `olist_lakehouse/Files/bronze/load_date=<date>/<table>/`, Parquet, Overwrite. Current Bronze partitions: `load_date=2017-06-30` and `load_date=2017-07-31` (8 Delta tables in the `bronze` schema).
+- **Silver is rebuilt and verified with dbt in a Fabric notebook** on 2026-12-24 (`dbt-fabricspark`, Delta tables in the lakehouse `silver` schema): 8 models and 15 dbt tests pass (PASS=23). Current source and Silver state is `2017-07-31`: orders 18,966, category_translations 71. The dbt-in-notebook fallback is now the working Silver build.
 - **Next: Gold** in the Fabric Warehouse (star schema, T-SQL, Delta MERGE by key), then external sources (IPCA, holidays), then Power BI. See the Gold plan in the Fabric phase section.
 
-## 2026-12-24: dbt Silver fixed, merge bug found, notebook fallback
+## 2026-12-24: dbt Silver fixed, merge bug found, notebook fallback built
 
 - **Fabric native dbt job ran Silver end-to-end** (adapter `dbt-fabricspark`, lakehouse `olist_lakehouse`, schema `silver`): 8 models + tests green on the first run (baseline 14,940 orders).
 - **GitHub connector gotcha:** the native dbt job's GitHub connection kept failing with `Failed to download dbt project ... Status: NotFound` even with a valid classic PAT and a public repo (even `dbt-labs/jaffle-shop-classic` failed identically). It started working after switching to a **fine-grained** PAT. The docs say "classic only", but this tenant accepted fine-grained. Keep the fine-grained token. Also: threads must be 1 on the F4 trial (HTTP 430 otherwise), and model selection goes in the Select field (`path:dbt/models/silver`), NOT as a named selector.
 - **dbt-fabricspark merge bug (the big one):** `incremental_strategy='merge'` silently falls back to `append` unless `file_format='delta'` is set. Symptom: the second run duplicated rows (orders 14,940 -> 20,137; category_translations 71 -> 142 and its `unique` test failed). Fix: added `file_format='delta'` AND a `ROW_NUMBER()` dedup (latest `load_date` per unique key) to all 8 Silver models so full refresh is also correct. Commit `a510e7c` on `dev`.
 - **Full refresh vs incremental:** full refresh = drop + rebuild (runs the dedup); incremental = merge only new `load_date` partitions (partition pruning, no full rescan). Both paths now give the same result.
 - **Bronze is natively partitioned by `load_date`** (verified: `DESCRIBE DETAIL` shows `partitionColumns=[load_date]`; `SHOW PARTITIONS` shows `2017-06-30` and `2017-07-31`). 8 Delta tables in the `bronze` schema.
-- **Fallback decided:** tired of the native dbt job; can run `dbt-fabricspark` inside a Fabric notebook instead (`method: session`, `authentication: fabric_notebook`): pip install `dbt-fabricspark[spark]`, download the repo zip from GitHub, write `profiles.yml`, run via `dbtRunner`. Or the simpler path: a paste-SQL notebook doing `CREATE OR REPLACE TABLE silver.*` with the same clean + dedup logic.
-- **Silver expected counts now** (source at `2017-07-31`): orders 18,966, category_translations 71; baseline was 14,940 orders at `2017-06-30`.
+- **Notebook fallback built and verified:** run dbt Core inside a Fabric notebook instead of the native dbt job. Setup: `%pip install dbt-core dbt-fabricspark` (the notebook runtime already has PySpark, so the `[spark]` extra is not needed); download the `dev` branch zip from GitHub and extract it to `/tmp`; write `/tmp/profiles.yml`; run `dbtRunner().invoke(...)` with `--project-dir`, `--profiles-dir /tmp`, and `--select path:dbt/models/silver`.
+- **Profile that works:** `type: fabricspark`, `method: session`, `lakehouse: olist_lakehouse`, `schema: silver`, `authentication: fabric_notebook`, `threads: 1`, and `spark_config: name: dbt-olist-silver`. Missing `spark_config.name` fails before any model runs with `Missing required key: name`.
+- **Notebook Silver run result (2026-12-24):** full refresh (`--full-refresh`) created all 8 models and passed 15 tests, `PASS=23`. Rerunning without `--full-refresh` left every count unchanged, so the incremental merge is idempotent. Counts: orders 18,966, order_items 21,198, order_payments 20,187, order_reviews 17,166, customers 18,966, sellers 1,128, products 8,461, category_translations 71.
+- **dbt 1.12 deprecation fix:** `relationships` test arguments in `dbt/models/silver/silver.yml` are nested under `arguments:`, which removes the `MissingArgumentsPropertyInGenericTestDeprecation` warning.
+- **Silver expected counts** (source at `2017-07-31`): orders 18,966, category_translations 71; baseline was 14,940 orders at `2017-06-30`.
 
 ## Scope
 

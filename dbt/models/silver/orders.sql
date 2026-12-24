@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key='order_id', incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key='order_id', incremental_strategy='merge') }}
 
 -- Silver orders: clean the Bronze strings and timestamps, SCD Type 1
 -- (keep only the latest version per order_id).
@@ -9,12 +9,12 @@ WITH cleaned AS (
         NULLIF(TRIM(customer_id), '')        AS customer_id,
         NULLIF(TRIM(status), '')             AS status,
         NULLIF(TRIM(final_status), '')       AS final_status,
-        TO_TIMESTAMP(created_at)             AS created_at,
-        TO_TIMESTAMP(updated_at)             AS updated_at,
-        TO_TIMESTAMP(approved_at)            AS approved_at,
-        TO_TIMESTAMP(shipped_at)             AS shipped_at,
-        TO_TIMESTAMP(delivered_at)           AS delivered_at,
-        TO_TIMESTAMP(estimated_delivery_at)  AS estimated_delivery_at,
+        TRY_CONVERT(DATETIME2(6), created_at)             AS created_at,
+        TRY_CONVERT(DATETIME2(6), updated_at)             AS updated_at,
+        TRY_CONVERT(DATETIME2(6), approved_at)            AS approved_at,
+        TRY_CONVERT(DATETIME2(6), shipped_at)             AS shipped_at,
+        TRY_CONVERT(DATETIME2(6), delivered_at)           AS delivered_at,
+        TRY_CONVERT(DATETIME2(6), estimated_delivery_at)  AS estimated_delivery_at,
         load_date
     FROM {{ source('bronze', 'orders') }}
 ),
@@ -38,7 +38,7 @@ SELECT
     delivered_at,
     estimated_delivery_at,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}

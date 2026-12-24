@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key='category_name', incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key='category_name', incremental_strategy='merge') }}
 
 -- Silver category translations: a small lookup table, cleaned strings
 -- (keep only the latest version per category_name).
@@ -22,7 +22,7 @@ SELECT
     category_name,
     category_name_english,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}

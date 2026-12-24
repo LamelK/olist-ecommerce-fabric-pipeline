@@ -17,14 +17,14 @@ SELECT
     i.item_total,
     p.revenue_amount,
     DATEDIFF(DAY, o.approved_at, o.delivered_at) AS delivery_days
-FROM {{ source('silver', 'orders') }} AS o
+FROM {{ ref('orders') }} AS o
 LEFT JOIN (
     SELECT order_id, SUM(price + freight_value) AS item_total
-    FROM {{ source('silver', 'order_items') }}
+    FROM {{ ref('order_items') }}
     GROUP BY order_id
 ) AS i ON i.order_id = o.order_id
 LEFT JOIN (
     SELECT order_id, SUM(payment_value) AS revenue_amount
-    FROM {{ source('silver', 'order_payments') }}
+    FROM {{ ref('order_payments') }}
     GROUP BY order_id
 ) AS p ON p.order_id = o.order_id

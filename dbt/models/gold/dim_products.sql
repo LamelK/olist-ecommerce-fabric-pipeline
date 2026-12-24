@@ -13,4 +13,4 @@ SELECT
     length_cm,
     height_cm,
     width_cm
-FROM {{ source('silver', 'products') }}
+FROM {{ ref('products') }}

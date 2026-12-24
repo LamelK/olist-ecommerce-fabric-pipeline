@@ -17,10 +17,10 @@ SELECT
     YEAR(d.full_date) AS year,
     DATEPART(QUARTER, d.full_date) AS quarter,
     MONTH(d.full_date) AS month,
-    DATENAME(MONTH, d.full_date) AS month_name,
+    CAST(DATENAME(MONTH, d.full_date) AS VARCHAR(20)) AS month_name,
     DAY(d.full_date) AS day,
     DATEPART(WEEKDAY, d.full_date) AS day_of_week,
-    DATENAME(WEEKDAY, d.full_date) AS day_name,
+    CAST(DATENAME(WEEKDAY, d.full_date) AS VARCHAR(20)) AS day_name,
     CASE WHEN DATENAME(WEEKDAY, d.full_date) IN ('Saturday', 'Sunday') THEN 1 ELSE 0 END AS is_weekend
 FROM (
     SELECT DATEADD(DAY, n, CAST('2016-09-01' AS DATE)) AS full_date

@@ -10,4 +10,4 @@ SELECT
     price,
     freight_value,
     price + freight_value AS line_total
-FROM {{ source('silver', 'order_items') }}
+FROM {{ ref('order_items') }}

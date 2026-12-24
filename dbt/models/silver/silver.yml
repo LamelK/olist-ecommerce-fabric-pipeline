@@ -44,31 +44,36 @@ models:
       - name: order_id
         tests:
           - relationships:
-              to: ref('orders')
-              field: order_id
+              arguments:
+                to: ref('orders')
+                field: order_id
       - name: seller_id
         tests:
           - relationships:
-              to: ref('sellers')
-              field: seller_id
+              arguments:
+                to: ref('sellers')
+                field: seller_id
       - name: product_id
         tests:
           - relationships:
-              to: ref('products')
-              field: product_id
+              arguments:
+                to: ref('products')
+                field: product_id
 
   - name: order_payments
     columns:
       - name: order_id
         tests:
           - relationships:
-              to: ref('orders')
-              field: order_id
+              arguments:
+                to: ref('orders')
+                field: order_id
 
   - name: order_reviews
     columns:
       - name: order_id
         tests:
           - relationships:
-              to: ref('orders')
-              field: order_id
+              arguments:
+                to: ref('orders')
+                field: order_id

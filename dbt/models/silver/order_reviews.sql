@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key=['review_id', 'order_id'], incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key=['review_id', 'order_id'], incremental_strategy='merge') }}
 
 -- Silver order reviews: clean strings and timestamps
 -- (keep only the latest version per review_id + order_id).
@@ -10,9 +10,9 @@ WITH cleaned AS (
         review_score,
         NULLIF(TRIM(comment_title), '')   AS comment_title,
         NULLIF(TRIM(comment_message), '') AS comment_message,
-        TO_TIMESTAMP(created_at)          AS created_at,
-        TO_TIMESTAMP(updated_at)          AS updated_at,
-        TO_TIMESTAMP(answered_at)         AS answered_at,
+        TRY_CONVERT(DATETIME2(6), created_at) AS created_at,
+        TRY_CONVERT(DATETIME2(6), updated_at) AS updated_at,
+        TRY_CONVERT(DATETIME2(6), answered_at) AS answered_at,
         load_date
     FROM {{ source('bronze', 'order_reviews') }}
 ),
@@ -34,7 +34,7 @@ SELECT
     updated_at,
     answered_at,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}

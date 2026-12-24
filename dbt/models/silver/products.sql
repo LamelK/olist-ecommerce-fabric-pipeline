@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key='product_id', incremental_strategy='merge', file_format='delta') }}
+{{ config(materialized='incremental', unique_key='product_id', incremental_strategy='merge') }}
 
 -- Silver products: clean strings and timestamps
 -- (keep only the latest version per product_id).
@@ -15,8 +15,8 @@ WITH cleaned AS (
         length_cm,
         height_cm,
         width_cm,
-        TO_TIMESTAMP(created_at)                  AS created_at,
-        TO_TIMESTAMP(updated_at)                  AS updated_at,
+        TRY_CONVERT(DATETIME2(6), created_at)     AS created_at,
+        TRY_CONVERT(DATETIME2(6), updated_at)     AS updated_at,
         load_date
     FROM {{ source('bronze', 'products') }}
 ),
@@ -42,7 +42,7 @@ SELECT
     created_at,
     updated_at,
     load_date,
-    CURRENT_TIMESTAMP() AS ingestion_timestamp
+    SYSUTCDATETIME() AS ingestion_timestamp
 FROM deduped
 WHERE rn = 1
 {% if is_incremental() %}
