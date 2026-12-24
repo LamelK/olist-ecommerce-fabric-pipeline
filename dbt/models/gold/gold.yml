@@ -76,3 +76,10 @@ models:
               arguments:
                 to: ref('fact_orders')
                 field: order_id
+
+  - name: dim_ipca
+    columns:
+      - name: month
+        tests:
+          - unique
+          - not_null

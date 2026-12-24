@@ -1,7 +1,6 @@
 version: 2
 
-# Data quality tests for the Silver layer (run by dbt-fabricspark).
-# These replace the manual DQ cell in the old nb_silver notebook.
+# Data quality tests for the Silver layer (run by dbt-fabric).
 
 models:
   - name: orders
@@ -77,3 +76,10 @@ models:
               arguments:
                 to: ref('orders')
                 field: order_id
+
+  - name: ipca
+    columns:
+      - name: month
+        tests:
+          - unique
+          - not_null
