@@ -27,14 +27,15 @@ schema   = gold
 
 - Nine Gold tables: `fact_orders`, `fact_order_items`, `fact_order_payments`, `fact_order_reviews`, `dim_date`, `dim_customers`, `dim_products`, `dim_sellers`, `dim_ipca`.
 - Seven active one-to-many relationships.
-- DAX measures: `Total Revenue`, `Total Orders`, `Avg Order Value`, `Avg Delivery Days`, `Total Item Value`, `Unique Customers`, `Revenue per Customer`, `Total Payments`, `Avg Installments`, `Total Reviews`, `Avg Review Score`, `Latest IPCA Index`.
+- 15 DAX measures: `Total Revenue`, `Total Orders`, `Avg Order Value`, `Avg Delivery Days`, `Total Item Value`, `Unique Customers`, `Revenue per Customer`, `Customer Orders`, `Customer Revenue`, `Latest Reporting Month`, `Latest IPCA Index`, `Total Payments`, `Avg Installments`, `Total Reviews`, `Avg Review Score`.
 - Money measures use the Brazilian real format (`R$ #,0.00`).
 - One report page, **Overview**:
-  - Six KPI cards: total revenue, total orders, average order value, average delivery days, unique customers, revenue per customer.
+  - KPI cards: total revenue, total orders, average order value, average delivery days, unique customers, revenue per customer, and latest reporting month.
   - **Revenue Trend** line chart with labelled axes and revenue in `R$`.
-  - **Top 10 Customers by Revenue** table, grouped by `customer_unique_id` (the same real person across orders), with orders and revenue.
+  - **Top 10 Customers by Revenue** table, grouped by `customer_unique_id` (the same real person across orders), with state, orders and revenue.
   - **Revenue by State** horizontal bar chart with labelled axes, sorted highest first.
   - **Orders by Final Status** column chart with labelled axes and data labels.
+  - **IPCA Index** line chart by month.
 - A custom theme, `StaticResources/RegisteredResources/OlistTheme.json`, with a navy and teal palette, light page background, and white rounded cards.
 
 ## Report file layout
@@ -44,8 +45,9 @@ The report uses enhanced PBIR under `OlistSales.Report/definition`: `version.jso
 ## Notes
 
 - Gold contains all historical orders loaded so far, not only the latest month. The line chart shows order months from each order's original purchase date.
-- `fact_orders.status` is the simulated lifecycle state. `fact_orders.final_status` is the original Olist CSV outcome including canceled and unavailable orders. The orders chart uses `final_status` for real business outcomes. See [Order status columns](../docs/local-db-schema.md#order-status-columns).
-- IPCA appears as the latest loaded index (`Latest IPCA Index`). Only June and September 2017 are loaded, so inflation is a point-in-time value rather than a monthly trend. The index is not shown on the consolidated Overview page because it is not a sales measure.
-- The top customers table uses a visual-level Top N filter (top 10 by `Total Revenue`). The ranking groups customers by `customer_unique_id`.
+- `fact_orders.status` is the simulated lifecycle state. `fact_orders.final_status` is the original Olist CSV outcome including canceled and unavailable orders. The Orders by Final Status visual should be switched to `final_status`; this is a known follow-up in the saved report. See [Order status columns](../docs/local-db-schema.md#order-status-columns).
+- IPCA has only June and September 2017 loaded, so the IPCA line chart currently has two points until missing months are backfilled.
+- The top customers table uses a visual-level Top N filter on customer revenue (top 10). The ranking groups customers by `customer_unique_id`.
+- `Unique Customers` uses `DISTINCTCOUNT(dim_customers[customer_unique_id])` to count real people rather than order-customer records.
 - Public holidays are not included yet.
 - Gold values used in the report reflect the last dbt run.

@@ -1,70 +1,31 @@
-# dbt project for the Gold layer
+# dbt project
 
-This dbt project builds the Gold star schema in the Fabric Warehouse.
+The dbt project builds both the Silver and Gold layers inside the Fabric Warehouse `olist_warehouse` using `dbt-fabric`.
 
-It reads Silver tables from the lakehouse (`olist_lakehouse.silver.*`) with
-cross-database three-part names, and writes the Gold tables into the
-`gold` schema of the Warehouse.
-
-`dbt_project.yml` sits at the repo root because the Fabric native dbt job
-requires it there. The model files stay under `dbt/models/`.
+- Silver models read from the Bronze Delta tables in `olist_lakehouse.bronze`.
+- Gold models read from the Silver tables in `olist_warehouse.silver`.
+- dbt writes Silver to the `silver` schema and Gold to the `gold` schema.
+- `dbt_project.yml` sits at the repo root because Fabric dbt jobs expect it there. Model files are under `dbt/models`.
 
 ## What is inside
 
-- `dbt/models/sources/silver.yml` - the Silver tables as dbt sources.
-- `dbt/models/gold/dim_*.sql` - the dimensions (SCD Type 1, incremental upsert).
-- `dbt/models/gold/fact_*.sql` - the facts (incremental upsert by key).
-- `dbt/models/gold/gold.yml` - dbt tests (unique, not_null, relationships).
+- `dbt/models/sources/bronze.yml` - Bronze tables in the lakehouse exposed as dbt sources.
+- `dbt/models/silver/` - 9 incremental T-SQL models that clean, cast, deduplicate and merge each source table.
+- `dbt/models/gold/` - 9 models that build the Gold star schema.
+- `dbt/models/silver/silver.yml` - unique, not-null and relationship tests for Silver.
+- `dbt/models/gold/gold.yml` - unique, not-null and relationship tests for Gold.
+- `dbt/macros/generate_schema_name.sql` - makes custom schema names exact (`silver`, `gold`).
 
-## How to run it
+## Materialization
 
-The simplest path is the Fabric native dbt job, no external account needed.
+- Silver models are `incremental` with a `unique_key` and use MERGE.
+- Most Gold models are `incremental` with a `unique_key` and use MERGE.
+- `gold.dim_date` is `materialized='table'`, so it is rebuilt on every run.
+- Silver uses its own per-table watermark: `MAX(load_date)` from its target table.
+- Gold currently reads all Silver rows and MERGEs by key. It does not use a date watermark yet.
 
-### Fabric native dbt job (recommended)
+## Running
 
-1. In the workspace: New -> dbt job.
-2. Connect it to this GitHub repo. Fabric needs a classic personal access
-   token (PAT) for GitHub authentication.
-3. Set the target: adapter Fabric Data Warehouse, your Warehouse, schema `gold`.
-4. Command: `dbt build` (runs the models, then the tests).
-5. Run it. Optionally trigger it from a pipeline with the dbt job activity.
+The Fabric child pipeline `pl_olist_dbt_build` runs `dbt build` inside the workspace after Bronze completes. `dbt build` runs all models and data tests, 9 Silver models, 9 Gold models and 33 tests. The last recorded build at cutoff `2017-09-30` completed with all models and tests passing.
 
-### dbt Cloud (alternative)
-
-1. Create a free account at https://cloud.getdbt.com.
-2. Create a project and connect it to this GitHub repo (a subdirectory works).
-3. Add a Fabric connection (dbt-fabric): server, Warehouse name, Entra auth.
-4. Set the target schema to `gold`.
-5. Create a job with `dbt build` and run it.
-
-### dbt Core (later, needs Python 3.11 or 3.12)
-
-```powershell
-python -m venv .venv-dbt
-.venv-dbt\Scripts\Activate.ps1
-pip install dbt-fabric
-```
-
-Then create a `profiles.yml` with the Warehouse connection and run:
-
-```powershell
-dbt deps
-dbt build
-```
-
-## First run note
-
-The Gold tables may already exist from the Fabric-native setup. Before the
-first dbt run, drop them so dbt creates them fresh with matching types:
-
-```sql
-DROP TABLE IF EXISTS gold.fact_order_reviews;
-DROP TABLE IF EXISTS gold.fact_order_payments;
-DROP TABLE IF EXISTS gold.fact_order_items;
-DROP TABLE IF EXISTS gold.fact_orders;
-DROP TABLE IF EXISTS gold.dim_products;
-DROP TABLE IF EXISTS gold.dim_sellers;
-DROP TABLE IF EXISTS gold.dim_customers;
-DROP TABLE IF EXISTS gold.dim_ipca;
-DROP TABLE IF EXISTS gold.dim_date;
-```
+The environment used by the Fabric notebook is `env_olist_dbt` with `dbt-core` and `dbt-fabric`. The profile uses `type: fabric`, `authentication: fabricnotebook` and `threads: 1`.

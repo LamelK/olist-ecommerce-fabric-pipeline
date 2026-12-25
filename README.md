@@ -1,274 +1,792 @@
-# Olist E-Commerce Data Pipeline (Microsoft Fabric)
+# Olist E-Commerce Data Pipeline on Microsoft Fabric
 
-This is an end-to-end data engineering portfolio project. It takes a historical
-e-commerce export and turns it into a proper data pipeline: a simulated live
-source database, monthly incremental loads, a Fabric lakehouse
-(Bronze -> Silver -> Gold), and a Power BI report on top.
+An end-to-end data engineering project that turns the Olist Brazilian e-commerce dataset into an analytics pipeline on Microsoft Fabric.
 
-> **Status:** Source validation complete. The operations engine is set up for Azure (Blob -> script on PC -> Azure PostgreSQL). The source database is being reset and replayed from the baseline. The Fabric layer (Bronze -> Silver -> Gold) is in progress.
+The purpose of this project is to **reinforce data engineering concepts** and **sharpen my Microsoft Fabric skills** by building a realistic pipeline from source to report. It is a learning and portfolio project, not a production system, but it follows patterns used in real data platforms: simulated source data, incremental ingestion, medallion layers, watermarks, data quality tests, dimensional modelling, orchestration and reporting.
 
 ---
 
-## Overview
+## Table of contents
 
-**The data.** Olist is a Brazilian online shopping mall (a marketplace). Shops
-(sellers) sell products to customers through Olist. Kaggle published a
-historical export of the mall's records: orders, order items, payments,
-reviews, products, sellers, customers, geolocation and product categories. It
-covers September 2016 to October 2018 and has about 99,000 orders.
-
-**The problem.** That export is a static file. It shows the final state of
-every order, not how the records changed over time. A real data pipeline
-usually starts from an operational database, a system that is always the
-"current state" of the business and changes every day.
-
-**What we do about it.** We cannot wait for a live shop, so we simulate one:
-
-> **Why monthly, not real time.** In a real shop the database changes every
-> second: orders are placed, paid, shipped and delivered whenever it happens.
-> We cannot rebuild that exact day-to-day activity from a static export. So the
-> simulation moves in **monthly increments**: each run shows the database as it
-> looked at the end of that month. A change appears in the month where its real
-> timestamp falls. It is a close approximation of a live source, not a true
-> real-time feed.
-
-1. **Operations engine (Azure).** Reads the CSV files from Azure Blob storage
-   and rebuilds the operational database on Azure PostgreSQL as it would have
-   looked on a chosen date (the cutoff date), using the real timestamps in
-   the records. It starts with a baseline: everything up to 30 June 2017
-   (about 6 months of orders). After that it moves forward one month at a
-   time. Each monthly run inserts new rows (new orders) and updates changed
-   rows in place (for example an order that moved from shipped to delivered).
-   The database holds only the current state, just like a real shop database.
-   The engine is run from your PC with `python olist_operations/run_batch_load.py`, one cutoff at a time.
-2. **Incremental extraction (Fabric).** Each month the Fabric pipeline reads
-   what changed in PostgreSQL since the previous month
-   (`updated_at > previous_cutoff AND updated_at <= current_cutoff`) and
-   lands it in the lakehouse **Bronze** layer. The operational database
-   overwrites rows, so Bronze is where history is kept: every extract adds a
-   new snapshot (partition) with all past changes.
-3. **Silver and Gold (Fabric).** Silver cleans and validates the data. Gold
-   models it as a star schema that is ready for reporting.
-4. **Two extra sources (for business context).** Brazil's monthly inflation
-   index (IBGE IPCA) and Brazilian national public holidays (Nager.Date API).
-   They are loaded straight to Bronze, because they do not depend on the
-   monthly replay. They let us compare nominal vs inflation adjusted sales,
-   and check how orders behave around public holidays.
-
-**The end result.** A Power BI report on the Gold layer that answers:
-
-- How did nominal vs inflation-adjusted sales change over time?
-- Do order volumes and delivery performance differ around national public holidays?
+1. [Purpose and learning goals](#1-purpose-and-learning-goals)
+2. [Business context](#2-business-context)
+3. [Architecture at a glance](#3-architecture-at-a-glance)
+4. [Repository structure](#4-repository-structure)
+5. [How the source was simulated](#5-how-the-source-was-simulated)
+6. [Ingestion from A to Z](#6-ingestion-from-a-to-z)
+7. [Watermarks and control tables](#7-watermarks-and-control-tables)
+8. [dbt build: Silver and Gold](#8-dbt-build-silver-and-gold)
+9. [Data model, schemas and ERD](#9-data-model-schemas-and-erd)
+10. [Power BI report design](#10-power-bi-report-design)
+11. [Month-by-month report evolution](#11-month-by-month-report-evolution)
+12. [Validation and test evidence](#12-validation-and-test-evidence)
+13. [Lessons learned and engineering decisions](#13-lessons-learned-and-engineering-decisions)
+14. [Improvements and roadmap](#14-improvements-and-roadmap)
+15. [Screenshots used in this README](#15-screenshots-used-in-this-readme)
+16. [Data sources and attribution](#16-data-sources-and-attribution)
 
 ---
 
-## Architecture
+## 1. Purpose and learning goals
 
-```text
-Azure Blob Storage / ADLS Gen2  (olistdata / container olist-raw, original Olist CSVs)
-        │
-        ▼
-PC: Python script  olist_operations/run_batch_load.py  (run by hand, one cutoff D at a time)
-        │  INSERT new orders / UPDATE changed orders in place
-        ▼
-Azure Database for PostgreSQL Flexible Server  (olist-source-db, external)
-        │  Fabric Copy Activity - incremental extraction (Fabric phase, next):
-        │  updated_at > previous_cutoff AND updated_at <= current_cutoff
-        ▼
-Fabric Lakehouse (Delta tables)
-   Bronze  ->  Silver  ->  Gold (Delta MERGE by order_id)
-        ▼
-Power BI
+This project was built to learn by doing. The main goals were:
 
-Independent of the Olist replay (loaded directly to Bronze):
-   IBGE IPCA API (inflation) · Nager.Date API (public holidays)
+- Understand how a real data pipeline is built from point A to point Z.
+- Practise batch ingestion, raw history and incremental processing.
+- Learn how watermarks and control tables make a pipeline safe to rerun.
+- Build a medallion architecture: Bronze, Silver and Gold.
+- Use Microsoft Fabric Lakehouse, Data Factory pipelines, Notebooks, Warehouse, dbt and Power BI together.
+- Apply dimensional modelling: facts, dimensions, grain and star schema.
+- Add data quality tests instead of trusting the data blindly.
+- Practise documenting architecture, trade-offs, validation and improvements.
+- Prepare for production topics such as Git integration, CI/CD, monitoring and security.
+
+Microsoft Fabric concepts used:
+
+| Fabric concept | How it was used here |
+|---|---|
+| Lakehouse | `olist_lakehouse` stores raw Bronze files and Bronze Delta tables |
+| Data Factory pipeline | `pl_olist_ingest` orchestrates ingestion and calls the dbt build pipeline |
+| Notebook | `nb_fetchipca`, `nb_parquet_to_delta_tables` and `nb_run_dbt_models` |
+| Warehouse | `olist_warehouse` stores Silver and Gold tables, plus `dbo.pipeline_control` |
+| dbt | 9 Silver models, 9 Gold models and 33 tests build and test both layers |
+| Power BI | PBIP report with a DirectQuery semantic model over Gold |
+| Git and GitHub | Code and report definitions are version controlled |
+
+---
+
+## 2. Business context
+
+**Olist** is a Brazilian online shopping mall. Independent shops (sellers) sell products to customers through the Olist marketplace. The public dataset covers orders, order items, payments, reviews, customers, sellers, products and product category translations from September 2016 to October 2018, with about 99,000 orders.
+
+The business questions behind the report are:
+
+- How is revenue changing over time?
+- Which states generate the most revenue?
+- Who are the top customers by revenue?
+- How many orders are placed and what is their status?
+- What is the average order value and average delivery time?
+- How many real customers do we have and what is revenue per customer?
+- What does inflation (IPCA) look like over the same period?
+- In future: how do sales and delivery behave around national public holidays?
+
+The dataset is a static historical export. That creates the main data engineering problem: a real marketplace database changes over time, but a CSV export only shows one final state. To make the project realistic, the source was **simulated as a month-by-month operational database** before it entered Fabric.
+
+---
+
+## 3. Architecture at a glance
+
+```mermaid
+flowchart TB
+    subgraph AZ["Azure"]
+        BLOB["Azure Blob Storage<br/>olistdata / olist-raw<br/>Olist CSV files"]
+        PY["PC Python script<br/>olist_operations/run_batch_load.py"]
+        PG["Azure Database for PostgreSQL<br/>olist-source-db<br/>schema: olist"]
+        BLOB --> PY --> PG
+    end
+
+    subgraph FAB["Microsoft Fabric workspace: olist-ecommerce-pipeline"]
+        PIPE["Data Factory pipeline<br/>pl_olist_ingest"]
+        FILES["Lakehouse Files/bronze<br/>Parquet files + ipca.json"]
+        BRONZE["Lakehouse Delta tables<br/>bronze.* + control.bronze_batches"]
+        DBT["Child pipeline pl_olist_dbt_build<br/>dbt build"]
+        WH["Warehouse olist_warehouse<br/>silver.* and gold.*"]
+        CTRL["Warehouse dbo.pipeline_control"]
+        REPORT["Power BI PBIP report<br/>DirectQuery over gold.*"]
+        PIPE --> FILES --> BRONZE
+        PIPE --> CTRL
+        BRONZE --> DBT --> WH --> REPORT
+    end
+
+    IBGE["IBGE SIDRA API<br/>IPCA inflation index"]
+    PG --> PIPE
+    IBGE --> FILES
 ```
 
 | Component | Role |
 |---|---|
-| Azure Blob Storage / ADLS Gen2 | Original Olist CSV storage (`olistdata`, container `olist-raw`) |
-| Python script `olist_operations/run_batch_load.py` (run on your PC) | Run by hand for each cutoff: reads the original CSVs from Blob, rebuilds the as-of state, applies inserts/updates to PostgreSQL |
-| Azure Database for PostgreSQL Flexible Server | External simulated operational database (`olist-source-db`) |
-| Fabric Data Factory Pipeline | Orchestration per monthly cut-off (Fabric phase) |
-| Fabric Copy Activity | Incremental extraction from PostgreSQL (Fabric phase) |
-| Fabric Lakehouse | Bronze, Silver, Gold (Delta) |
-| Delta MERGE | Gold upserts by `order_id` |
-| External sources: IBGE IPCA API, Nager.Date API | Loaded directly to Bronze, independent of the monthly replay |
-| Power BI | Reporting |
+| Azure Blob Storage | Stores the original Olist CSV files in container `olist-raw` |
+| `olist_operations/run_batch_load.py` | Runs on the PC and rebuilds the simulated source database one month at a time |
+| Azure Database for PostgreSQL | `olist-source-db`, the simulated operational source in schema `olist` |
+| `pl_olist_ingest` | Main Fabric pipeline: checks control tables, copies new data to Bronze files, turns files into Delta tables, updates the watermark and calls dbt |
+| `olist_lakehouse` | Stores Bronze files in `Files/bronze` and Bronze Delta tables in schema `bronze` |
+| `pl_olist_dbt_build` | Child pipeline that runs `dbt build` to create Silver and Gold |
+| `olist_warehouse` | Fabric Warehouse with `silver` and `gold` schemas and `dbo.pipeline_control` |
+| Power BI PBIP | Report and semantic model over the Gold star schema |
+| IBGE IPCA API | Extra source that fetches Brazil's monthly inflation index |
 
-Secrets are never committed: they live in the `.env` file in the project root (gitignored).
+![Fabric workspace items](docs/images/fabric-workspace.png)
 
----
-
-## Source simulation: as-of snapshots
-
-Olist is a static historical export, so the PostgreSQL source is rebuilt as the marketplace would have looked on a cut-off date **D**, using only real timestamps.
-
-**Monthly, not real time.** A real operational database changes day by day. Exact day-to-day activity cannot be rebuilt from a static export, so the engine moves in monthly steps: every cutoff is the last day of a month, and the database is rebuilt as it would have looked on that day. A change shows up in the month where its real timestamp falls. For example, an order purchased in June and delivered in July is inserted by the June run (status approved/shipped), then updated to delivered by the July run.
-
-- An order exists at D if `order_purchase_timestamp <= D`.
-- Status at D follows the milestone hierarchy: **delivered** (customer delivery date ≤ D) → **shipped** (carrier date ≤ D) → **approved** (approval date ≤ D) → **created**.
-- `created_at` = original purchase timestamp; `updated_at` = latest real milestone timestamp observed at D.
-- Newly visible orders are inserted; existing orders are updated only when their reconstructed state changes.
-- Missing timestamps are preserved as NULL; final Olist status is preserved separately; `canceled` / `unavailable` timing is marked unreconstructable where it cannot be established.
-
-**Measured snapshots:** the engine starts with a baseline at 30 Jun 2017 (~6 months of orders), then moves one month at a time. Insert and update counts come from the data itself, never hardcoded:
-
-| # | Cutoff | Type | Orders inserted | Orders updated |
-|---|---|---|---:|---:|
-| 1 | 2017-06-30 | first_load (baseline) | 14,940 | 0 |
-| 2 | 2017-07-31 | monthly | 4,026 | 1,053 |
-| 3 | 2017-08-31 | monthly | 4,331 | 1,466 |
-| 4 | 2017-09-30 | monthly | 4,285 | 1,390 |
-| 5 | 2017-10-31 | monthly (earlier run, since reset) | 4,631 | 1,575 |
-| 6 | 2017-11-30 | monthly (earlier run, since reset) | 7,544 | 1,560 |
-
-Re-running a cutoff writes 0 rows. Idempotency was tested for 2017-09-30 on SQLite and on Azure PostgreSQL.
-
-This is an approximation of historical source availability, not Olist's actual database change history.
+Secrets are never committed. They live in `.env` at the project root, which is gitignored.
 
 ---
 
-## Operations engine (Azure Blob → Azure PostgreSQL)
-
-The external operational database is rebuilt month by month by the code in
-[`olist_operations/`](olist_operations/README.md).
-
-```text
-Azure Blob container "olist-raw" (Olist CSVs)
-        │
-        ▼
-olist_operations/run_batch_load.py   (baseline load, then monthly increments)
-        │  new rows inserted, changed rows overwritten in place
-        ▼
-Azure PostgreSQL  "olist-source-db"  (current state of the marketplace)
-        │
-        ▼
-Fabric lakehouse (later): monthly incremental extracts keep history
-```
-
-**How it runs**
-
-The operations engine is run from your PC with the Python script (not as a scheduled cloud job).
-
-- **Baseline (first load):** `python olist_operations/run_batch_load.py --cutoff 2017-06-30`. A fresh database needs this first date; the script will not guess it.
-- **Next month:** `python olist_operations/run_batch_load.py` (no cutoff). It reads the last successful cutoff from `load_runs` and loads the end of the next month.
-- **Settings:** the `.env` file in the project root (gitignored) holds `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `AZURE_STORAGE_CONNECTION_STRING`. The `.env` file takes precedence over environment variables (an old terminal variable cannot override it).
-
-**Where the script reads from and writes to**
-
-- **Source CSVs:** Azure Blob container `olist-raw` when `AZURE_STORAGE_CONNECTION_STRING` is set; otherwise the local `data/blob/olist-raw/` folder (`python olist_operations/upload_csvs.py` copies `olist__data/` there for offline runs).
-- **Target database:** Azure PostgreSQL (`olist-source-db`) when the `PG*` settings are set; otherwise the local SQLite file `data/local_operational.db`.
-
-**What a run does**
-
-Each run rebuilds the as-of state for the cutoff and writes only the differences: new rows are inserted, changed rows (order status, review answer) are updated in place, everything else is left alone. There are no version rows and no duplicate rows in the operational tables. Counts per run are recorded in `load_runs`; re-running a cutoff writes 0 rows.
-
-Schema and ERD: [docs/local-db-schema.md](docs/local-db-schema.md)
-
-- **First-seen dates:** customers, sellers and products have no registration date in the Olist files; their `created_at` is the day of their first order/item (the earliest real timestamp available).
-- **Trade-off:** simulation, not real-time. Rows change only when their real timestamp falls inside the batch's month. The Olist CSV has one status column, `order_status`. Our source table has two: `final_status` copies the original CSV outcome, including `canceled` and `unavailable`, while `status` is rebuilt from milestone dates for the simulation. `canceled` and `unavailable` orders have no cancel timestamp, so their simulated `status` stays at the last milestone reached. See [Order status columns](docs/local-db-schema.md#order-status-columns).
-- **Not loaded:** `olist_geolocation_dataset.csv` is copied to blob but not mapped (no order timestamp; lookup data for Bronze/Silver).
-- **Storage firewall note:** the storage account `olistdata` allows public network access from all networks. The container is still private, needs the key and only accepts TLS. Production hardening would be private endpoints and selected networks only.
-
----
-
-## Incremental ingestion
-
-Control table fields: `pipeline_name`, `last_successful_cutoff`, `current_run_cutoff`, `run_status`, `records_extracted`, `records_inserted`, `records_updated`, `run_started_at`, `run_completed_at`.
-
-- Watermark = previous successful cut-off.
-- Extract: `updated_at > previous_cutoff AND updated_at <= current_cutoff` (UTC, exact month boundaries).
-- Watermark advances only after all required processing succeeds.
-- Re-running a batch must pick up 0 changed rows (idempotency).
-
-**Orchestration sequence:** receive cut-off → snapshot generator → update PostgreSQL → incremental extraction → Bronze → Silver → Gold MERGE → record metrics → advance watermark.
-
----
-
-## Data sources
-
-| # | Source | Type | Join key | Link |
-|---|---|---|---|---|
-| 1 | **Olist E-Commerce** (9 CSVs) | Relational tables, simulated operational DB | internal PK/FK (`order_id`, `product_id`, `seller_id`, `customer_id`) | https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce |
-| 2 | **IBGE IPCA** (SIDRA table 1737, variable 2266) | REST API, monthly | year-month → order date | https://sidra.ibge.gov.br/tabela/1737 |
-| 3 | **Nager.Date** | REST API, yearly | country + calendar date | https://date.nager.at/ |
-
-Sources 2 and 3 are independent of the Olist monthly replay and loaded directly to Bronze.
-
----
-
-## Validated source matching (measured before build)
-
-| Join | Result |
-|---|---|
-| IBGE IPCA → order months | 25 / 25 covered (100%); 26 months fetched, 0 nulls |
-| Nager.Date → order dates | 100% date coverage; **2,029 orders (2.04%)** on national public holidays after filtering to `global == true` AND `types` contains `Public` (excludes Carnival and the São Paulo-only 9 July holiday) |
-| Olist internal keys | 99,441 unique `order_id`; 0 orphan order items; 3,095 sellers all have sales |
-
-**Coverage notes:**
-
-- Olist's usable mass for trend analysis is **Jan 2017 → Aug 2018** (Nov 2016 has zero orders; boundary months have 0–4 orders).
-- Olist is historical data (2016–2018), not live transactions.
-
-Full evidence: [docs/source-matching-validation.md](docs/source-matching-validation.md)
-
----
-
-## Repository structure
+## 4. Repository structure
 
 ```text
 olist-ecommerce-fabric-pipeline/
-├── olist_operations/                     # the external operations engine
-│   ├── README.md                         # how the engine works: baseline, then monthly increments
-│   ├── run_batch_load.py                 # monthly as-of load: CSV (Azure Blob) -> Azure PostgreSQL
-│   └── upload_csvs.py                    # copy CSVs to the local blob folder (offline runs)
-├── .env                                  # local only, gitignored: the 6 settings
-├── docs/
-│   ├── local-db-schema.md                # database schema and ERD (9 tables)
-│   ├── progress-notes.md                 # current state, decisions, next steps
-│   ├── working-preferences.md            # how we work on this repo
-│   └── source-matching-validation.md     # row-level source match validation
-├── .gitignore
-└── README.md
+|-- dbt_project.yml                 # dbt project config at repo root (required by Fabric dbt jobs)
+|-- dbt/
+|   |-- README.md
+|   |-- macros/
+|   |   `-- generate_schema_name.sql
+|   `-- models/
+|       |-- sources/bronze.yml      # Bronze tables in olist_lakehouse as dbt sources
+|       |-- silver/                 # 9 incremental cleaning models + silver.yml tests
+|       `-- gold/                   # 9 Gold models (dims and facts) + gold.yml tests
+|-- olist_operations/               # simulated external source engine
+|   |-- README.md
+|   |-- run_batch_load.py           # CSV from Azure Blob -> Azure PostgreSQL, month by month
+|   |-- upload_csvs.py              # offline helper for local blob folder
+|   `-- requirements.txt
+|-- powerbi/
+|   |-- README.md
+|   |-- OlistSales.pbip             # Power BI Project entry point
+|   |-- OlistSales.Report/          # enhanced PBIR report definitions
+|   `-- OlistSales.SemanticModel/   # TMDL semantic model, DirectQuery over Gold
+|-- docs/
+|   |-- local-db-schema.md          # source database schema, ERD and grain notes
+|   |-- progress-notes.md           # working log and decisions
+|   |-- working-preferences.md      # project working rules
+|   |-- source-matching-validation.md
+|   `-- images/                     # screenshots used in this README
+|-- .gitignore
+`-- README.md
 ```
 
-Only on the local machine (gitignored, not in the repo): `olist__data/` (the raw CSV files),
-`.env` (settings), and `data/` (local SQLite file and local blob copy).
+Local only and gitignored: `.env`, `data/` (local SQLite and local blob copy), `olist__data/` (raw CSV files), Power BI `.pbi/` caches, `*.abf` and `DAXQueries/`.
 
-Fabric phase folders (notebooks, sql, architecture, screenshots) are added when that stage starts.
-
----
-
-## Status / roadmap
-
-- [x] Source selection and row-level match validation
-- [x] Architecture approved (as-of snapshot simulation, external PostgreSQL, Fabric medallion)
-- [x] Provision Azure storage and PostgreSQL Flexible Server
-- [x] Build and test the operations engine (baseline 2017-06-30, then monthly increments)
-- [x] Operations engine runs the monthly replay from the PC script (no scheduled cloud job)
-- [ ] Bronze ingestion + incremental extraction + watermark control table
-- [ ] Silver transformations + data-quality checks
-- [ ] Gold star-schema model with Delta MERGE
-- [ ] Fabric Data Factory orchestration + run logging
-- [ ] Integrate IBGE IPCA and Nager.Date
-- [ ] Power BI report
-- [ ] Architecture diagram, screenshots and walkthrough
+The old Azure Function leftovers, unused VS Code Function tasks and the unused `fabric/` placeholder folder were removed during final cleanup.
 
 ---
 
-## Important modelling considerations
+## 5. How the source was simulated
 
-- Define the grain of every fact table before joining: order items are item-per-order grain; payments and reviews can be many-per-order. Facts stay separate; dimensions are shared, so there is no fan-out and no duplicated revenue.
-- IPCA and holiday flags are joined through `DimDate` (month / date grain).
-- Inflation-adjusted sales are an estimate using the national IPCA index with a documented base month. They are not a measure of individual purchasing power.
-- Never modify original source data merely to make it appear clean. Preserve raw values, identify anomalies, document exclusions.
-- Gold represents the latest state; historical extracts are retained in Bronze. SCD Type 2 only where justified.
+Olist is a static export, so the project first built a **simulated operational database** on Azure PostgreSQL. The code is in [`olist_operations/`](olist_operations/README.md).
+
+```text
+Azure Blob "olist-raw" (Olist CSVs)
+        |
+        v
+olist_operations/run_batch_load.py   (run from PC, one cutoff at a time)
+        |
+        v
+Azure PostgreSQL "olist-source-db"   (current state only, schema olist)
+```
+
+### 5.1 Monthly as-of snapshots
+
+A real shop database changes day by day. Olist is a static file, so the simulation moves in **monthly steps**. Each run rebuilds the marketplace as it would have looked at the end of a cutoff date, using only real timestamps from the data.
+
+- An order exists at cutoff date `D` if `order_purchase_timestamp <= D`.
+- The simulated status follows the milestone hierarchy: **delivered** then **shipped** then **approved** then **created**.
+- `created_at` is the original purchase timestamp.
+- `updated_at` is the latest real milestone timestamp observed at `D`.
+- Newly visible orders are inserted. Existing orders are updated only when their reconstructed state changed.
+- `final_status` keeps the original Olist outcome, including `canceled` and `unavailable`, because those have no real cancellation timestamp.
+- Re-running the same cutoff writes 0 rows, so the load is idempotent.
+
+The same 9 tables exist in the source schema `olist`: 8 operational tables plus the audit table `load_runs`. See [docs/local-db-schema.md](docs/local-db-schema.md) for the source ERD and column types.
+
+### 5.2 Measured source loads
+
+Every run inserts one audit row in `olist.load_runs` with the cutoff, run type, counts and status. The Fabric pipeline reads the latest successful cutoff from this table.
+
+| # | Cutoff | Type | Orders visible at cutoff | Orders inserted | Orders updated |
+|---|---|---|---:|---:|---:|
+| 1 | 2017-06-30 | baseline | 14,940 | 14,940 | 0 |
+| 2 | 2017-07-31 | monthly | 18,966 | 4,026 | 1,053 |
+| 3 | 2017-08-31 | monthly | 23,297 | 4,331 | 1,466 |
+| 4 | 2017-09-30 | monthly | 27,582 | 4,285 | 1,390 |
+| 5 | 2017-10-31 | monthly | 32,213 | 4,631 | 1,575 |
+| 6 | 2017-11-30 | monthly | 39,757 | 7,544 | 1,560 |
+| 7 | 2017-12-31 | monthly | 45,430 | 5,673 | 4,019 |
+
+The output from the later monthly source loads:
+
+**2017-10-31**
+
+![Source load 2017-10-31](docs/images/source-load-2017-10-31.png)
+
+**2017-11-30**
+
+![Source load 2017-11-30](docs/images/source-load-2017-11-30.png)
+
+**2017-12-31**
+
+![Source load 2017-12-31](docs/images/source-load-2017-12-31.png)
+
+Growth in visible orders matches the monthly source loads: 14,940 at baseline, 27,582 at September, 32,213 at October, 39,757 at November and 45,430 at December.
+
+Without `PG*` settings the script writes to local SQLite `data/local_operational.db`. With `.env` pointing at Azure PostgreSQL it writes to `olist-source-db`.
 
 ---
 
-## Data attribution
+## 6. Ingestion from A to Z
 
-- Olist Brazilian E-Commerce dataset - Olist (Kaggle)
-- IPCA - Instituto Brasileiro de Geografia e Estatística (IBGE), SIDRA
-- Public holidays - Nager.Date (https://date.nager.at/)
+The main Fabric pipeline is `pl_olist_ingest` in workspace `olist-ecommerce-pipeline`.
+
+![Fabric pipeline overview](docs/images/fabric-pipeline-overview.png)
+
+### 6.1 Step by step
+
+```mermaid
+flowchart LR
+    A["LookupControl<br/>read last_successful_fabric_load_date<br/>from dbo.pipeline_control"] --> B["LookupSourceCutoff<br/>read latest successful cutoff<br/>from olist.load_runs"]
+    B --> C["ForEachTable<br/>loop over source tables"]
+    C --> D{"CheckNewMonth<br/>source_load_date > watermark?"}
+    D -- "Yes" --> E["CopyTable<br/>PostgreSQL rows for new month<br/>to Parquet files"]
+    B --> F["CopyCategoryTranslations<br/>small lookup copied in full to Parquet"]
+    B --> G["FetchInflationIndex notebook<br/>IBGE SIDRA API -> ipca.json"]
+    E --> H["CreateBronzeDeltaTables notebook<br/>Parquet and JSON -> bronze Delta tables<br/>update control.bronze_batches"]
+    F --> H
+    G --> H
+    H --> I["Script: UpdateBronzeWatermark<br/>UPDATE dbo.pipeline_control"]
+    I --> J["Invoke Pipeline: pl_olist_dbt_build<br/>dbt build Silver then Gold"]
+```
+
+### 6.2 Lookups and watermark check
+
+- `LookupControl` reads `dbo.pipeline_control.last_successful_fabric_load_date` from the Warehouse. This is the last month already loaded into Bronze.
+- `LookupSourceCutoff` reads the latest successful cutoff from PostgreSQL `olist.load_runs`.
+- `CheckNewMonth` compares them. If the source is newer than the watermark, copy activities run.
+
+![Check new month condition](docs/images/check-new-month-condition.png)
+
+### 6.3 Raw ingestion lands as Parquet files
+
+For each source table, `CopyTable` reads rows from `olist.<table>` where `updated_at` falls inside the new month window:
+
+```text
+updated_at >= previous watermark + 1 day
+updated_at <  source cutoff + 1 day
+```
+
+The query uses dynamic Fabric expressions from `LookupControl` and `LookupSourceCutoff`, so no dates are typed by hand.
+
+![Copy table query](docs/images/copy-query-expression.png)
+
+Copy activities do not write straight into final tables. They land raw **Parquet** files in the lakehouse:
+
+```text
+olist_lakehouse/Files/bronze/load_date=2017-06-30/orders/...
+olist_lakehouse/Files/bronze/load_date=2017-06-30/order_items/...
+...
+olist_lakehouse/Files/bronze/load_date=2017-06-30/ipca.json
+```
+
+Each month gets its own `load_date=<cutoff>` folder. Parquet is columnar, compressed and fast to read. At this point the data is just files in OneLake.
+
+### 6.4 Fetch IPCA from the second source
+
+`nb_fetchipca` (`FetchInflationIndex`) is a Notebook activity in the same pipeline. It calls the IBGE SIDRA API (table 1737, variable 2266) for the cutoff month and writes `ipca.json` into the same Bronze load folder. This is the **multi-source feature**: the pipeline combines the simulated Olist source with an external official inflation source. No PostgreSQL replay is needed for IPCA because it does not depend on orders.
+
+### 6.5 Parquet becomes Delta tables
+
+`nb_parquet_to_delta_tables` (`CreateBronzeDeltaTables`) reads the raw Parquet files and `ipca.json`, then writes them into Delta tables in the lakehouse `bronze` schema:
+
+```text
+bronze.orders
+bronze.order_items
+bronze.order_payments
+bronze.order_reviews
+bronze.customers
+bronze.sellers
+bronze.products
+bronze.category_translations
+bronze.ipca
+```
+
+Delta adds a transaction log on top of Parquet. That gives reliable table writes, schema enforcement, time travel, partitions and MERGE support.
+
+![Lakehouse Bronze files and Delta tables](docs/images/lakehouse-bronze-files-and-tables.png)
+
+The notebook also updates `control.bronze_batches`. Each row records one table for one load date with `row_count` and `status`. This makes the raw-file-to-Delta step idempotent and auditable: a batch that already has a successful row is not merged twice. It is bookkeeping for Bronze only. dbt and Power BI do not read it.
+
+![Bronze batches control](docs/images/control-bronze-batches.png)
+
+### 6.6 Update the watermark
+
+After the Delta notebook succeeds, the `UpdateBronzeWatermark` Script activity updates the Warehouse control table:
+
+```sql
+UPDATE dbo.pipeline_control
+SET last_successful_fabric_load_date = '<new cutoff>'
+WHERE pipeline_name = 'olist_ingest';
+```
+
+The watermark only moves after Bronze is safely written. If the notebook fails, the watermark stays on the old month and the pipeline can be retried.
+
+### 6.7 Start the dbt build
+
+At the end, `Invoke Pipeline` calls `pl_olist_dbt_build`. That pipeline runs `dbt build` against `olist_warehouse`, creating and testing both Silver and Gold. This means one trigger of `pl_olist_ingest` moves data from PostgreSQL to files, to Delta, to Silver and Gold, ready for Power BI.
+
+An example successful dbt build from development, after Bronze visibility was fixed. This earlier run had 16 models and 29 tests, all 45 steps passed:
+
+![dbt build summary](docs/images/dbt-build-summary.png)
+
+The final project grew to 18 models, 33 data tests and 9 sources, 51 total build nodes.
+
+### 6.8 dbt lineage
+
+`dbt docs generate` produced the documentation site and lineage graph. Green nodes are Bronze sources, and blue nodes are Silver and Gold models. Every Bronze source feeds its Silver model, and Silver feeds the Gold dimensions and facts. `dim_date` has no Bronze source because it is generated from a date range.
+
+![dbt model lineage](docs/images/dbt-lineage.png)
+
+---
+
+## 7. Watermarks and control tables
+
+There are several control mechanisms. They are intentionally separate.
+
+| Control | Location | Purpose |
+|---|---|---|
+| `dbo.pipeline_control` | Fabric Warehouse | Main Bronze extraction watermark. One row for `olist_ingest` with `last_successful_fabric_load_date`. Updated only after Bronze succeeds |
+| `control.bronze_batches` | `olist_lakehouse` | Tracks raw Bronze batches processed by `nb_parquet_to_delta_tables`, including IPCA merge rows. Not read by dbt or Power BI |
+| `olist.load_runs` | Azure PostgreSQL | Audit of every simulated source load. Used by `LookupSourceCutoff` to know the latest successful source month |
+| Silver self-watermark | Each `silver.<table>` | Each Silver model reads `MAX(load_date)` from its own target table and only processes newer Bronze partitions |
+| Gold | None by date | Gold reads Silver and MERGEs all rows by key on each dbt run. `dim_date` is rebuilt as a table |
+
+Example main control table:
+
+![Warehouse pipeline control](docs/images/warehouse-pipeline-control.png)
+
+During development the pipeline was reset and replayed from scratch. This required clearing source tables, Bronze files and Delta tables, Bronze batch markers, Silver and Gold tables, and resetting the main watermark to `1900-01-01`.
+
+![Reset watermark](docs/images/reset-watermark.png)
+
+Why this matters:
+
+- The pipeline is rerunnable. A failure does not silently skip a month.
+- Bronze keeps history. Even though the PostgreSQL source overwrites rows, each monthly Bronze partition preserves what was extracted that month.
+- Silver is incremental without a shared task log because each table tracks its own last `load_date`.
+- Only Bronze uses `dbo.pipeline_control`. Silver uses its own target tables, and Gold does not use a date watermark.
+- Separate control tables can be reset independently, which is useful when rebuilding only part of the pipeline.
+
+---
+
+## 8. dbt build: Silver and Gold
+
+The dbt project lives at the repo root because Fabric dbt jobs expect `dbt_project.yml` there. Model files are under `dbt/models`.
+
+```text
+dbt/models/sources/bronze.yml   -> Bronze Delta tables in olist_lakehouse
+dbt/models/silver/*.sql         -> cleaned tables in olist_warehouse.silver
+dbt/models/gold/*.sql           -> star schema in olist_warehouse.gold
+dbt/models/silver/silver.yml    -> unique, not-null and relationship tests
+dbt/models/gold/gold.yml        -> unique, not-null and relationship tests
+```
+
+### 8.1 What `dbt build` does
+
+`dbt build` runs models and tests together. A model is built only if its upstream tests pass, so a failed test stops bad data from flowing downstream.
+
+The final project has **9 Silver models and 9 Gold models**, plus **33 data tests**, for **51 total build nodes**.
+
+Gold materialization:
+
+- `dim_date` uses `materialized='table'`, so it is dropped and rebuilt every run from a generated date range.
+- All other Gold models are incremental with `unique_key` and use MERGE to upsert.
+- Gold models currently read all of Silver on each run. They do not filter by a date watermark yet. This is simple and safe for MVP scale, but it is listed as an improvement for larger data.
+
+Silver materialization:
+
+- All Silver models are incremental with a `unique_key` and T-SQL MERGE.
+- Each model deduplicates the source using `ROW_NUMBER() OVER (PARTITION BY key ORDER BY load_date DESC)` and keeps the latest version.
+- Each model adds `ingestion_timestamp` and keeps `load_date`.
+- Each model filters new partitions with:
+
+```sql
+AND load_date > (SELECT COALESCE(MAX(load_date), '1900-01-01') FROM {{ this }})
+```
+
+When Bronze was missing, `dbt build` created only `gold.dim_date`, because `dim_date` has no Bronze dependency. All Silver models failed with `Invalid object name 'olist_lakehouse.bronze.<table>'`. This was a useful debugging moment: the pipeline showed green while the notebook returned `success: False`. After confirming Bronze tables were visible to the Warehouse, rerunning `pl_olist_dbt_build` created Silver and Gold and all tests passed.
+
+### 8.2 Silver layer: clean and unify
+
+Silver is the trusted cleaned layer. It trims strings, turns empty strings into NULL, standardizes city and state text, casts timestamps with `TRY_CONVERT(DATETIME2(6), ...)`, casts money to `DECIMAL(10,2)`, and casts IPCA to `DECIMAL(18,6)`.
+
+| Silver table | Natural / merge key | Notes |
+|---|---|---|
+| `silver.orders` | `order_id` | One row per order. Keeps simulated `status` and original `final_status` |
+| `silver.customers` | `customer_id` | `customer_id` is one per order record; `customer_unique_id` groups the real person |
+| `silver.sellers` | `seller_id` | One row per seller |
+| `silver.products` | `product_id` | Category English name folded in later in Gold |
+| `silver.category_translations` | `category_name` | Small lookup table |
+| `silver.order_items` | `order_id`, `order_item_id` | One row per item line |
+| `silver.order_payments` | `order_id`, `payment_sequential` | One row per payment line; an order can have several payments |
+| `silver.order_reviews` | `review_id`, `order_id` | Composite key because some review IDs repeat in the raw CSV |
+| `silver.ipca` | `month` | One row per month |
+
+### 8.3 Gold layer: model for analytics
+
+Gold is modelled as a **star schema**, specifically a **fact constellation** because there are several fact tables sharing the same dimensions. Each fact keeps its own grain, so payments, items and reviews are never multiplied by joining them together.
+
+| Gold table | Type | Grain | Key |
+|---|---|---|---|
+| `gold.dim_date` | Dimension | One row per calendar day | `date_key` (YYYYMMDD) |
+| `gold.dim_customers` | Dimension | One row per `customer_id` | `customer_id` |
+| `gold.dim_sellers` | Dimension | One row per seller | `seller_id` |
+| `gold.dim_products` | Dimension | One row per product | `product_id` |
+| `gold.dim_ipca` | Dimension | One row per month | `month` / `month_key` |
+| `gold.fact_orders` | Fact | One row per order | `order_id` |
+| `gold.fact_order_items` | Fact | One row per order item line | `order_id`, `order_item_id` |
+| `gold.fact_order_payments` | Fact | One row per payment line | `order_id`, `payment_sequential` |
+| `gold.fact_order_reviews` | Fact | One row per review | `review_id`, `order_id` |
+
+Important keys and measures in `fact_orders`:
+
+- `order_date_key` joins to `dim_date.date_key`.
+- `customer_id` joins to `dim_customers.customer_id`.
+- `status` is the simulated lifecycle status.
+- `final_status` is the original Olist order outcome.
+- `item_total` is the sum of item price plus freight for the order.
+- `revenue_amount` is the sum of payment values for the order.
+- `delivery_days` is delivered date minus approved date.
+
+The modelling is **SCD Type 1 style** for dimensions: latest values overwrite previous values by natural key. Historical monthly snapshots still exist in Bronze if SCD Type 2 is needed later.
+
+### 8.4 `customer_id` vs `customer_unique_id`
+
+This is a common source of confusion.
+
+- `customer_id` is one customer record per order. It is the join key between `fact_orders` and `dim_customers`.
+- `customer_unique_id` groups the same real person across multiple orders. It repeats in `dim_customers`, so do not join on it directly. Use it for distinct real customer counts and top customer ranking.
+
+### 8.5 `order_item_id` vs `product_id`
+
+- `order_item_id` is the line number inside one order. It is part of the composite key with `order_id`.
+- `product_id` identifies the product in the catalogue. It joins `fact_order_items` to `dim_products` and can appear in many orders.
+
+---
+
+## 9. Data model, schemas and ERD
+
+### 9.1 Gold star schema ERD
+
+```mermaid
+erDiagram
+    dim_customers ||--o{ fact_orders : "customer_id"
+    dim_date ||--o{ fact_orders : "order_date_key"
+    fact_orders ||--o{ fact_order_items : "order_id"
+    dim_products ||--o{ fact_order_items : "product_id"
+    dim_sellers ||--o{ fact_order_items : "seller_id"
+    fact_orders ||--o{ fact_order_payments : "order_id"
+    fact_orders ||--o{ fact_order_reviews : "order_id"
+
+    dim_customers {
+        string customer_id PK
+        string customer_unique_id
+        string zip_code_prefix
+        string city
+        string state
+    }
+
+    dim_sellers {
+        string seller_id PK
+        string zip_code_prefix
+        string city
+        string state
+    }
+
+    dim_products {
+        string product_id PK
+        string category_name
+        string category_name_english
+        int name_length
+        int description_length
+        int photos_qty
+        int weight_g
+        int length_cm
+        int height_cm
+        int width_cm
+    }
+
+    dim_date {
+        int date_key PK
+        date full_date
+        int year
+        int quarter
+        int month
+        string month_name
+        int day
+        int day_of_week
+        string day_name
+        int is_weekend
+    }
+
+    dim_ipca {
+        int month_key
+        string month PK
+        decimal ipca_index
+    }
+
+    fact_orders {
+        string order_id PK
+        string customer_id FK
+        int order_date_key FK
+        string status
+        string final_status
+        datetime approved_at
+        datetime shipped_at
+        datetime delivered_at
+        datetime estimated_delivery_at
+        decimal item_total
+        decimal revenue_amount
+        int delivery_days
+    }
+
+    fact_order_items {
+        string order_id PK
+        int order_item_id PK
+        string product_id FK
+        string seller_id FK
+        decimal price
+        decimal freight_value
+        decimal line_total
+    }
+
+    fact_order_payments {
+        string order_id PK
+        int payment_sequential PK
+        string payment_type
+        int payment_installments
+        decimal payment_value
+    }
+
+    fact_order_reviews {
+        string review_id PK
+        string order_id PK
+        int review_score
+        string comment_title
+        string comment_message
+        datetime answered_at
+    }
+```
+
+`dim_ipca` is a standalone monthly dimension. It is not joined by a foreign key because IPCA is joined by month or year-month at query time through the date dimension attributes.
+
+The source PostgreSQL ERD is in [docs/local-db-schema.md](docs/local-db-schema.md).
+
+### 9.2 Schemas in the Fabric workspace
+
+| Location | Schema / folder | Objects |
+|---|---|---|
+| `olist_lakehouse` | `Files/bronze` | Raw Parquet files per `load_date=<cutoff>/<table>` and `ipca.json` |
+| `olist_lakehouse` | `bronze` | Delta tables: `orders`, `order_items`, `order_payments`, `order_reviews`, `customers`, `sellers`, `products`, `category_translations`, `ipca` |
+| `olist_lakehouse` | `control` | `bronze_batches` batch bookkeeping |
+| `olist_warehouse` | `dbo` | `pipeline_control` main extraction watermark |
+| `olist_warehouse` | `silver` | 9 cleaned incremental tables listed in section 8.2 |
+| `olist_warehouse` | `gold` | 9 star schema tables listed in section 8.3 |
+| `olist-source-db` PostgreSQL | `olist` | 8 operational source tables plus `load_runs` audit table |
+
+Fabric Warehouse foreign keys, if declared, are metadata only (`NOT ENFORCED`). No `ON DELETE CASCADE` is supported. The pipeline is append and upsert based, so deletes from the source would need a separate soft-delete or CDC strategy.
+
+---
+
+## 10. Power BI report design
+
+The report is stored as a Power BI Project in [`powerbi/`](powerbi/README.md):
+
+```text
+powerbi/
+|-- OlistSales.pbip
+|-- OlistSales.Report/           # enhanced PBIR report definition
+`-- OlistSales.SemanticModel/    # TMDL DirectQuery semantic model
+```
+
+The semantic model connects in DirectQuery mode to the Fabric Warehouse `gold` schema. It uses 9 Gold tables and 15 DAX measures, including total revenue, total orders, average order value, average delivery days, unique customers, revenue per customer, customer orders, customer revenue, latest reporting month, total item value, payments, installments, reviews, average review score and latest IPCA index.
+
+The report has one page, **Overview**, with:
+
+- KPI cards: latest reporting month, total revenue, total orders, average order value, average delivery days, unique customers, revenue per customer.
+- **Revenue Trend** line chart by order date with revenue in Brazilian real (`R$`).
+- **Top 10 Customers by Revenue** table grouped by `customer_unique_id`, with state, orders and revenue.
+- **Revenue by State** horizontal bar chart, sorted highest first.
+- **IPCA Index** line chart by month.
+- **Orders by Final Status** column chart with data labels.
+
+Money measures use the Brazilian real format `R$ #,0.00`. Charts have labelled axes and readable titles. The top customers table uses a visual Top N filter on customer revenue.
+
+The report was rebuilt from the earlier three-page design (Overview, Customers, Payments and Reviews) into one consolidated page. The old day-of-week revenue chart and payment and review visuals were removed. Revenue trend got a currency sign, axes got titles, revenue by state moved to the main page, and top customers by revenue was added.
+
+Because the model is DirectQuery, each new monthly dbt load appears in the report without importing a new dataset.
+
+Known report follow-up:
+
+- The Orders by Final Status visual should use `fact_orders.final_status` (real Olist outcome) instead of the simulated `status` column. This is a small field change in Power BI Desktop.
+
+---
+
+## 11. Month-by-month report evolution
+
+The pipeline was replayed month by month and the same DirectQuery report was checked after each load. This shows the report updating as new months arrive.
+
+| Report month | Latest Reporting Month | Total Revenue | Total Orders | Avg Order Value | Avg Delivery Days | Unique Customers | Revenue per Customer |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Sep 2017 | Sep 2017 | R$ 4.46M | 28K | R$ 161.56 | 11.4 | 27K | R$ 166.44 |
+| Oct 2017 | Oct 2017 | R$ 5.24M | 32K | R$ 162.54 | 11.4 | 31K | R$ 167.58 |
+| Nov 2017 | Nov 2017 | R$ 6.43M | 40K | R$ 161.75 | 11.4 | 39K | R$ 166.83 |
+| Dec 2017 | Dec 2017 | R$ 7.31M | 45K | R$ 160.89 | 11.7 | 44K | R$ 165.99 |
+
+### September 2017
+
+![Power BI Overview Sep 2017](docs/images/powerbi-overview-2017-09.png)
+
+### October 2017
+
+![Power BI Overview Oct 2017](docs/images/powerbi-overview-2017-10.png)
+
+### November 2017
+
+![Power BI Overview Nov 2017](docs/images/powerbi-overview-2017-11.png)
+
+### December 2017
+
+![Power BI Overview Dec 2017](docs/images/powerbi-overview-2017-12.png)
+
+What changed over time:
+
+- Latest Reporting Month moves from Sep 2017 to Oct, Nov and Dec 2017 as new loads arrive.
+- Total Revenue grows from R$ 4.46M to R$ 7.31M.
+- Total Orders grows from 28K to 45K, tracking visible source orders.
+- Unique Customers grows from 27K to 44K.
+- Average Order Value stays stable around R$ 160 to R$ 162.
+- Average Delivery Days stays around 11.4 and reaches 11.7 in December.
+- Revenue Trend extends one month each time. November shows a large peak, then December comes lower.
+- Top customers table updates as new customers and revenue enter Gold.
+- IPCA Index line extends with each month.
+- Orders by Final Status shows growing delivered volume as orders move through the simulated lifecycle.
+
+---
+
+## 12. Validation and test evidence
+
+### 12.1 Source matching validation
+
+Before building Fabric, the three sources were checked row by row. Full evidence: [docs/source-matching-validation.md](docs/source-matching-validation.md).
+
+| Check | Result |
+|---|---|
+| IBGE IPCA to Olist order months | 25 of 25 order months covered (100%) |
+| Nager.Date public holidays to Olist order dates | 100% date coverage; 2,029 orders (2.04%) fall on filtered national public holidays |
+| Olist `orders.order_id` | 99,441 rows, 99,441 distinct, valid primary key |
+| Olist `order_items` orphans | 0 orphan order IDs |
+| Olist sellers | 3,095 sellers, all have sales |
+
+Olist usable mass for trend analysis is January 2017 to August 2018. The first and last months have very few orders.
+
+### 12.2 Verified checkpoint at September 2017
+
+At source cutoff `2017-09-30`:
+
+| Table | Rows |
+|---|---:|
+| `orders` | 27,582 |
+| `order_items` | 30,939 |
+| `order_payments` | 29,253 |
+| `order_reviews` | 25,868 |
+| `customers` | 27,582 |
+| `sellers` | 1,384 |
+| `products` | 11,562 |
+| `category_translations` | 71 |
+| `ipca` | loaded monthly |
+
+Silver and Gold counts matched, and `dbt build` completed with all models and tests green.
+
+### 12.3 dbt build tests
+
+- `dbt build` runs 18 models and 33 data tests, 51 total build nodes.
+- Silver tests: unique and not-null keys, relationship checks between orders, items, payments, reviews, products and sellers, plus IPCA month uniqueness.
+- Gold tests: unique and not-null dimension and fact keys, plus relationships from facts to dimensions and from child facts to `fact_orders`.
+- A successful development run after fixing Bronze visibility passed all 45 steps of that earlier version, as shown in the dbt screenshot above.
+
+### 12.4 Idempotency
+
+- Re-running the same source cutoff writes 0 rows.
+- Re-running Silver incremental models does not duplicate rows because each merge key is unique and dedup keeps the latest `load_date`.
+- Rerunning a Fabric pipeline after watermark update sees no new month and does not duplicate Bronze batches.
+- `control.bronze_batches` records `table_name`, `load_date`, `row_count` and `status = success` for every Bronze batch.
+
+---
+
+## 13. Lessons learned and engineering decisions
+
+- **A static dataset can still teach incremental loading.** Simulating monthly as-of snapshots on PostgreSQL gave a realistic source that overwrites rows, while Bronze preserved history.
+- **Raw files and Delta tables are different zones.** Parquet in `Files/bronze` is the landing zone. Delta tables in `bronze` are queryable and support MERGE. Both are useful.
+- **Control tables should have one job each.** `dbo.pipeline_control` moves the Bronze watermark. `control.bronze_batches` makes file-to-Delta idempotent. `olist.load_runs` audits source loads. Mixing them would make debugging harder.
+- **Grain comes first.** Orders, items, payments and reviews are separate facts. Joining them together would multiply revenue. Keeping each fact at its own grain avoids that.
+- **Keys do the matching.** `customer_id` joins facts to customer dimension. `customer_unique_id` is for grouping real people. `order_item_id` is a line number inside an order, `product_id` is the catalogue product.
+- **Idempotency must be tested.** Re-running the same cutoff or the same Silver load should write zero new rows and produce the same counts.
+- **Green pipeline is not always green data.** The dbt notebook returned `success: False` after Silver errors, but the pipeline activity still showed success. Always check dbt logs and tests, not only pipeline color.
+- **Order matters after a reset.** If Bronze files or tables are missing or not yet visible, dbt only builds `dim_date` because it has no dependency. Confirm Bronze tables are visible to the Warehouse before blaming dbt.
+- **Fabric Warehouse constraints are metadata only.** Primary and foreign keys can be declared `NOT ENFORCED`, but there is no cascade delete. The pipeline is append and upsert based.
+- **Power BI enhanced PBIR is required.** The initial handcrafted legacy report format was ignored by Desktop. Enhanced PBIR with one `visual.json` per visual worked.
+- **Type formatting is part of the model.** Applying `R$ #,0.00` to money measures fixed currency signs across cards, axes and tooltips.
+- **GitHub integration needs the right token and path.** Fine-grained and classic GitHub tokens have different permission behaviour. The workspace also needed an existing folder path or the root. A fresh classic token with `repo` scope worked best for committing.
+- **DirectQuery keeps the report live.** Monthly loads appeared in the report without rebuilding or importing the dataset.
+
+---
+
+## 14. Improvements and roadmap
+
+### Done
+
+- [x] Source selection and row-level validation
+- [x] Simulated PostgreSQL source with monthly as-of loads and audit log
+- [x] Azure Blob storage and Azure PostgreSQL setup
+- [x] Bronze pipeline: lookups, watermark check, Parquet copy, IPCA fetch, Delta tables, watermark update, batch control and dbt call
+- [x] Silver cleaning and incremental models with tests
+- [x] Gold star schema with dimensions, facts and tests
+- [x] Multi-source IPCA ingestion from IBGE SIDRA API
+- [x] Consolidated Power BI PBIP report with DirectQuery semantic model
+- [x] Month-by-month replay verified in the report from Sep to Dec 2017
+- [x] GitHub version control, cleaned repository and documented architecture
+
+### Next improvements
+
+- [ ] **CI/CD:** add GitHub Actions to run dbt tests on pull requests, use Fabric deployment pipelines for dev/test/prod, and version environments cleanly.
+- [ ] **Automate source simulation:** currently the source load script is run by hand on the PC. Add a scheduled job or Azure Function with secure settings.
+- [ ] **Public holidays:** integrate Nager.Date API, filter to true national public holidays, add `is_holiday` and `holiday_name` to `dim_date`, and build holiday analysis in Power BI.
+- [ ] **IPCA completeness and inflation adjustment:** keep every month loaded and add inflation-adjusted revenue measures with a documented base month.
+- [ ] **Optimise Gold incremental loads:** Gold currently reads all Silver rows and merges. Add a `load_date` or modified timestamp watermark for larger data volumes.
+- [ ] **Monitoring and alerts:** pipeline run history table, failure alerts to email or Teams, freshness checks and row-count anomaly checks. The hidden dbt failure showed why this matters.
+- [ ] **More data quality tests:** freshness, accepted values, uniqueness beyond keys, and source-to-target reconciliation counts.
+- [ ] **Handle deletes:** decide on soft delete or change data capture. Fabric foreign keys are not enforced and cascade delete is not available.
+- [ ] **Report fixes and polish:** switch Orders by Final Status to `final_status`, add bookmarks, mobile layout, tooltips and more report screenshots.
+- [ ] **Security hardening:** private endpoints for storage, least-privilege access, managed identity where possible, Key Vault for secrets.
+- [ ] **Cost and capacity:** review Fabric trial capacity limits (F4 has limited concurrent Spark jobs), choose appropriate SKU for production.
+
+---
+
+## 15. Screenshots used in this README
+
+All screenshots live in [`docs/images/`](docs/images):
+
+| File | Shows |
+|---|---|
+| `fabric-workspace.png` | Fabric workspace items: environment, notebooks, lakehouse, warehouse, report, semantic model and pipelines |
+| `fabric-pipeline-overview.png` | `pl_olist_ingest` pipeline with lookups, copy, IPCA notebook, Delta notebook, watermark script and dbt call |
+| `check-new-month-condition.png` | `CheckNewMonth` condition comparing source cutoff and watermark |
+| `copy-query-expression.png` | Dynamic copy query filtering `updated_at` between previous watermark and source cutoff |
+| `lakehouse-bronze-files-and-tables.png` | `olist_lakehouse` with Bronze Parquet files and `bronze` Delta tables |
+| `control-bronze-batches.png` | `control.bronze_batches` rows with table name, load date, row count and success status |
+| `warehouse-pipeline-control.png` | `olist_warehouse.dbo.pipeline_control` with current watermark |
+| `reset-watermark.png` | Reset watermark SQL used for the full replay |
+| `dbt-build-summary.png` | Successful dbt build summary from an earlier development run |
+| `dbt-lineage.png` | dbt docs lineage graph showing Bronze sources to Silver models to Gold models |
+| `source-load-2017-10-31.png` | Monthly source load output for October 2017 |
+| `source-load-2017-11-30.png` | Monthly source load output for November 2017 |
+| `source-load-2017-12-31.png` | Monthly source load output for December 2017 |
+| `powerbi-overview-2017-09.png` | Power BI Overview after September 2017 load |
+| `powerbi-overview-2017-10.png` | Power BI Overview after October 2017 load |
+| `powerbi-overview-2017-11.png` | Power BI Overview after November 2017 load |
+| `powerbi-overview-2017-12.png` | Power BI Overview after December 2017 load |
+
+---
+
+## 16. Data sources and attribution
+
+- **Olist Brazilian E-Commerce dataset**, Olist and Kaggle: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+- **IPCA inflation index**, Instituto Brasileiro de Geografia e Estatistica (IBGE), SIDRA table 1737, variable 2266: https://sidra.ibge.gov.br/tabela/1737
+- **Nager.Date public holidays API** (planned): https://date.nager.at/
