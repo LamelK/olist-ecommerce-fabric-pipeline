@@ -3,7 +3,7 @@ table fact_order_items
 	sourceLineageTag: 1b56f845-e7fa-52a9-8901-c884d93fd447
 
 	measure 'Total Item Value' = SUM(fact_order_items[line_total])
-		formatString: #,0.00
+		formatString: R\$ #,0.00
 		lineageTag: 4ed29fbc-fecb-5c0a-bb16-070a68e0c9a7
 		dataCategory: Uncategorized
 
@@ -73,3 +73,4 @@ table fact_order_items
 				    gold_fact_order_items
 
 	annotation PBI_ResultType = Table
+

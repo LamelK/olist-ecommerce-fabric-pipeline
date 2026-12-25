@@ -1,0 +1,73 @@
+table fact_order_reviews
+	lineageTag: 95aaf8e3-e002-4f16-a7b1-db8c57003b21
+	sourceLineageTag: 0f163977-0100-4c7d-a986-10ed1db2ad9e
+
+	measure 'Total Reviews' = COUNTROWS(fact_order_reviews)
+		formatString: 0
+		lineageTag: 06638cc4-3b0d-448b-bbfe-fb1b6d14c87a
+		dataCategory: Uncategorized
+
+	measure 'Avg Review Score' = AVERAGE(fact_order_reviews[review_score])
+		formatString: 0.0
+		lineageTag: 12c555a3-e098-4a55-b0d5-e8f4f614e8bb
+		dataCategory: Uncategorized
+
+	column review_id
+		dataType: string
+		lineageTag: dbbea75d-7fc6-4b41-aed8-6aa63182c9c7
+		summarizeBy: none
+		sourceColumn: review_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column order_id
+		dataType: string
+		lineageTag: 718b3e08-0ded-4172-8942-445ae93ba354
+		summarizeBy: none
+		sourceColumn: order_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column review_score
+		dataType: int64
+		lineageTag: 0d63e6d3-b85e-4d77-95ca-4dc02c63e316
+		summarizeBy: none
+		sourceColumn: review_score
+
+		annotation SummarizationSetBy = Automatic
+
+	column comment_title
+		dataType: string
+		lineageTag: 1c092b04-4361-47ae-bbd8-f944dd54a4b8
+		summarizeBy: none
+		sourceColumn: comment_title
+
+		annotation SummarizationSetBy = Automatic
+
+	column comment_message
+		dataType: string
+		lineageTag: 6d201d62-bfc3-420e-aae2-a39494eb4c25
+		summarizeBy: none
+		sourceColumn: comment_message
+
+		annotation SummarizationSetBy = Automatic
+
+	column answered_at
+		dataType: dateTime
+		lineageTag: 2ea1b86c-8a7c-4e11-b2fa-2e52e3685d62
+		summarizeBy: none
+		sourceColumn: answered_at
+
+		annotation SummarizationSetBy = Automatic
+
+	partition fact_order_reviews = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_fact_order_reviews = Source{[Schema="gold",Item="fact_order_reviews"]}[Data]
+				in
+				    gold_fact_order_reviews
+
+	annotation PBI_ResultType = Table
+

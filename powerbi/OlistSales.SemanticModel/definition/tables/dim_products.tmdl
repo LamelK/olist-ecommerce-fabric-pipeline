@@ -92,3 +92,4 @@ table dim_products
 				    gold_dim_products
 
 	annotation PBI_ResultType = Table
+

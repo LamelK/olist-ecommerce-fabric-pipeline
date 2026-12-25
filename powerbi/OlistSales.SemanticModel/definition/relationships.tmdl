@@ -17,3 +17,12 @@ relationship 309a291e-5412-51f2-b0ce-2ce3e82b1d6b
 relationship 3a2d2bce-acbc-5b69-9af5-f09a189e9366
 	fromColumn: fact_order_items.seller_id
 	toColumn: dim_sellers.seller_id
+
+relationship 5b3c4d5e-6f70-8a91-b2c3-d4e5f6071829
+	fromColumn: fact_order_payments.order_id
+	toColumn: fact_orders.order_id
+
+relationship 6c4d5e6f-7081-9ab2-c3d4-e5f60718293a
+	fromColumn: fact_order_reviews.order_id
+	toColumn: fact_orders.order_id
+

@@ -6,7 +6,9 @@ model Model
 
 annotation __PBI_TimeIntelligenceEnabled = 0
 
-annotation PBI_QueryOrder = ["fact_orders", "fact_order_items", "dim_date", "dim_customers", "dim_products", "dim_sellers"]
+annotation PBI_QueryOrder = ["fact_orders", "fact_order_items", "fact_order_payments", "fact_order_reviews", "dim_date", "dim_customers", "dim_products", "dim_sellers", "dim_ipca"]
+
+annotation PBI_ProTooling = ["DaxQueryView_Desktop","DevMode"]
 
 ref table fact_orders
 ref table fact_order_items
@@ -14,5 +16,9 @@ ref table dim_date
 ref table dim_customers
 ref table dim_products
 ref table dim_sellers
+ref table fact_order_payments
+ref table fact_order_reviews
+ref table dim_ipca
 
 ref cultureInfo en-US
+

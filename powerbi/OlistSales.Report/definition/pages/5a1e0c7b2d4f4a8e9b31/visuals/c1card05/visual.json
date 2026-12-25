@@ -1,13 +1,13 @@
 {
-  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/1.4.0/schema.json",
-  "name": "1017a2b3c4d5e6f70803",
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.16.0/schema.json",
+  "name": "c1card05",
   "position": {
-    "x": 630,
-    "y": 20,
-    "z": 2,
-    "width": 290,
-    "height": 100,
-    "tabOrder": 2
+    "x": 932.23686026716564,
+    "y": 15.07660690459028,
+    "z": 4000,
+    "height": 92.895928786490373,
+    "width": 143.56643539730331,
+    "tabOrder": 4000
   },
   "visual": {
     "visualType": "card",
@@ -23,11 +23,11 @@
                       "Entity": "fact_orders"
                     }
                   },
-                  "Property": "Avg Order Value"
+                  "Property": "Unique Customers"
                 }
               },
-              "queryRef": "fact_orders.Avg Order Value",
-              "nativeQueryRef": "Avg Order Value"
+              "queryRef": "fact_orders.Unique Customers",
+              "nativeQueryRef": "Unique Customers"
             }
           ]
         }

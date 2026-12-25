@@ -10,7 +10,7 @@ Power BI Desktop stores connection credentials on the local PC. A PBIP does not 
 2. Enter the Fabric Warehouse server and database below, choose **DirectQuery**, and click **OK**.
 3. Choose **Organizational account**, sign in with the Microsoft 365 work account that can access the Fabric workspace, then click **Connect**.
 4. Close that temporary report, then open `OlistSales.pbip` in Power BI Desktop. The model should now load using the saved Fabric credential.
-5. Check the `Sales Overview` page. If visuals are empty, click **Refresh**.
+5. Check the `Overview` page. If visuals are empty, click **Refresh**.
 6. Use **File -> Save As** to save a `.pbix` in this folder, or **Publish** to the Fabric workspace `olist-ecommerce-fabric`.
 
 If the model still shows `Integrated Security not supported`, open **File -> Options and settings -> Data source settings**, select the Warehouse endpoint, and use **Edit Credentials** to set the same **Organizational account**.
@@ -25,19 +25,27 @@ schema   = gold
 
 ## What is included
 
-- Six Gold tables: `fact_orders`, `fact_order_items`, `dim_date`, `dim_customers`, `dim_products`, `dim_sellers`.
-- Five active one-to-many relationships.
-- DAX measures: `Total Revenue`, `Total Orders`, `Avg Order Value`, `Avg Delivery Days`, `Total Item Value`.
-- One report page, `Sales Overview`, with four cards, a monthly revenue line chart, orders by status, and item value by product category.
+- Nine Gold tables: `fact_orders`, `fact_order_items`, `fact_order_payments`, `fact_order_reviews`, `dim_date`, `dim_customers`, `dim_products`, `dim_sellers`, `dim_ipca`.
+- Seven active one-to-many relationships.
+- DAX measures: `Total Revenue`, `Total Orders`, `Avg Order Value`, `Avg Delivery Days`, `Total Item Value`, `Unique Customers`, `Revenue per Customer`, `Total Payments`, `Avg Installments`, `Total Reviews`, `Avg Review Score`, `Latest IPCA Index`.
+- Money measures use the Brazilian real format (`R$ #,0.00`).
+- One report page, **Overview**:
+  - Six KPI cards: total revenue, total orders, average order value, average delivery days, unique customers, revenue per customer.
+  - **Revenue Trend** line chart with labelled axes and revenue in `R$`.
+  - **Top 10 Customers by Revenue** table, grouped by `customer_unique_id` (the same real person across orders), with orders and revenue.
+  - **Revenue by State** horizontal bar chart with labelled axes, sorted highest first.
+  - **Orders by Final Status** column chart with labelled axes and data labels.
+- A custom theme, `StaticResources/RegisteredResources/OlistTheme.json`, with a navy and teal palette, light page background, and white rounded cards.
 
 ## Report file layout
 
-The report uses enhanced PBIR under `OlistSales.Report/definition`: `version.json`, `report.json`, `pages/pages.json`, one page folder, and one `visual.json` per visual. It includes the page `Sales Overview` with four cards, a monthly revenue line chart, orders by status, and item value by product category.
+The report uses enhanced PBIR under `OlistSales.Report/definition`: `version.json`, `report.json`, `pages/pages.json`, one page folder, and one `visual.json` per visual. The theme is referenced from `report.json` and stored under `StaticResources/RegisteredResources/`.
 
 ## Notes
 
 - Gold contains all historical orders loaded so far, not only the latest month. The line chart shows order months from each order's original purchase date.
-- `fact_orders.status` is the simulated lifecycle state. `fact_orders.final_status` is the original Olist CSV outcome. The orders-by-status chart uses `status`, so it does not represent cancellations correctly. Use `final_status` for real business outcomes. See [Order status columns](../docs/local-db-schema.md#order-status-columns).
-- IPCA is not included because only June and September 2017 are loaded.
+- `fact_orders.status` is the simulated lifecycle state. `fact_orders.final_status` is the original Olist CSV outcome including canceled and unavailable orders. The orders chart uses `final_status` for real business outcomes. See [Order status columns](../docs/local-db-schema.md#order-status-columns).
+- IPCA appears as the latest loaded index (`Latest IPCA Index`). Only June and September 2017 are loaded, so inflation is a point-in-time value rather than a monthly trend. The index is not shown on the consolidated Overview page because it is not a sales measure.
+- The top customers table uses a visual-level Top N filter (top 10 by `Total Revenue`). The ranking groups customers by `customer_unique_id`.
 - Public holidays are not included yet.
 - Gold values used in the report reflect the last dbt run.

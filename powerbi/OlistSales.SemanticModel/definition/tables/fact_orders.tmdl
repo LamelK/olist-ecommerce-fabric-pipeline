@@ -3,7 +3,7 @@ table fact_orders
 	sourceLineageTag: e999b6e5-9853-5ed1-9559-e57bca9cdb2b
 
 	measure 'Total Revenue' = SUM(fact_orders[revenue_amount])
-		formatString: #,0.00
+		formatString: R\$ #,0.00
 		lineageTag: c10fed05-36ea-5a9d-8078-0866b3d326bf
 		dataCategory: Uncategorized
 
@@ -13,7 +13,7 @@ table fact_orders
 		dataCategory: Uncategorized
 
 	measure 'Avg Order Value' = DIVIDE([Total Revenue], [Total Orders])
-		formatString: #,0.00
+		formatString: R\$ #,0.00
 		lineageTag: 39372d7e-c4e1-5439-913a-03a5f1e3ad42
 		dataCategory: Uncategorized
 
@@ -21,6 +21,30 @@ table fact_orders
 		formatString: 0.0
 		lineageTag: 1de23b82-0d27-5dfa-963f-980d0fc2bd3c
 		dataCategory: Uncategorized
+
+	measure 'Unique Customers' = DISTINCTCOUNT(dim_customers[customer_unique_id])
+		formatString: 0
+		lineageTag: 8f0a1c2d-3e4f-5a6b-7c8d-9e0f1a2b3c4d
+		dataCategory: Uncategorized
+
+	measure 'Revenue per Customer' = DIVIDE([Total Revenue], [Unique Customers], 0)
+		formatString: R\$ #,0.00
+		lineageTag: 9a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d
+		dataCategory: Uncategorized
+
+	measure 'Customer Orders' =
+			
+			DISTINCTCOUNT(fact_orders[order_id])
+		formatString: 0
+		lineageTag: 5a39408c-a8ed-4fa6-b6eb-b07ef3181178
+
+	measure 'Customer Revenue' =
+			
+			SUM(fact_orders[revenue_amount])
+		formatString: "R"#,0.###############;-"R"#,0.###############;"R"#,0.###############
+		lineageTag: a22a09c4-5276-415a-9c02-58c9b7b71838
+
+		annotation PBI_FormatHint = {"currencyCulture":"en-ZA"}
 
 	column order_id
 		dataType: string
@@ -128,3 +152,4 @@ table fact_orders
 				    gold_fact_orders
 
 	annotation PBI_ResultType = Table
+

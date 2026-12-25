@@ -2,6 +2,19 @@ table dim_date
 	lineageTag: 38d732c6-20b5-5365-a0a0-3029545ce607
 	sourceLineageTag: 9127044e-c5e1-5efa-810d-4461e59d87a0
 
+	measure 'Latest Reporting Month' =
+			
+			VAR LatestDateKey =
+			    MAX(fact_orders[order_date_key])
+			VAR LatestDate =
+			    LOOKUPVALUE(
+			        dim_date[full_date],
+			        dim_date[date_key], LatestDateKey
+			    )
+			RETURN
+			    FORMAT(LatestDate, "MMM yyyy")
+		lineageTag: 89652a28-4edb-4382-85dc-1bdf472aeacf
+
 	column date_key
 		dataType: int64
 		lineageTag: bd0d7303-5364-5866-a016-2fd2db434489
@@ -47,6 +60,9 @@ table dim_date
 		lineageTag: 85881925-102b-550d-8130-96c616e0c9cf
 		summarizeBy: none
 		sourceColumn: month_name
+		sortByColumn: month
+
+		changedProperty = SortByColumn
 
 		annotation SummarizationSetBy = Automatic
 
@@ -82,6 +98,27 @@ table dim_date
 
 		annotation SummarizationSetBy = Automatic
 
+	column YearMonth =
+			
+			YEAR(dim_date[full_date])
+			    & "-"
+			    & IF(MONTH(dim_date[full_date]) < 10, "0", "")
+			    & MONTH(dim_date[full_date])
+		lineageTag: fe2baca7-0fde-4887-8456-2131120b58db
+		summarizeBy: none
+
+		annotation SummarizationSetBy = Automatic
+
+	column YearMonthSort =
+			
+			YEAR(dim_date[full_date]) * 100
+			    + MONTH(dim_date[full_date])
+		formatString: 0
+		lineageTag: 636c19e8-dcc6-44f9-9918-c94513386172
+		summarizeBy: none
+
+		annotation SummarizationSetBy = Automatic
+
 	partition dim_date = m
 		mode: directQuery
 		source =
@@ -92,3 +129,4 @@ table dim_date
 				    gold_dim_date
 
 	annotation PBI_ResultType = Table
+

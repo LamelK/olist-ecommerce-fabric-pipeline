@@ -11,3 +11,4 @@ expression FabricDatabase = "olist_warehouse" meta [IsParameterQuery=true, Type=
 	annotation PBI_NavigationStepName = Navigation
 
 	annotation PBI_ResultType = Text
+

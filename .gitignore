@@ -20,3 +20,8 @@ data/
 *.csv
 *.zip
 *.parquet
+
+# Power BI local settings, cache and scratch queries
+.pbi/
+*.abf
+DAXQueries/

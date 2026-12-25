@@ -44,3 +44,4 @@ table dim_sellers
 				    gold_dim_sellers
 
 	annotation PBI_ResultType = Table
+
