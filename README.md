@@ -733,18 +733,15 @@ Silver and Gold counts matched, and `dbt build` completed with all models and te
 ## 13. Lessons learned and engineering decisions
 
 - **A static dataset can still teach incremental loading.** Simulating monthly as-of snapshots on PostgreSQL gave a realistic source that overwrites rows, while Bronze preserved history.
-- **Raw files and Delta tables are different zones.** Parquet in `Files/bronze` is the landing zone. Delta tables in `bronze` are queryable and support MERGE. Both are useful.
-- **Control tables should have one job each.** `dbo.pipeline_control` moves the Bronze watermark. `control.bronze_batches` makes file-to-Delta idempotent. `olist.load_runs` audits source loads. Mixing them would make debugging harder.
-- **Grain comes first.** Orders, items, payments and reviews are separate facts. Joining them together would multiply revenue. Keeping each fact at its own grain avoids that.
-- **Keys do the matching.** `customer_id` joins facts to customer dimension. `customer_unique_id` is for grouping real people. `order_item_id` is a line number inside an order, `product_id` is the catalogue product.
-- **Idempotency must be tested.** Re-running the same cutoff or the same Silver load should write zero new rows and produce the same counts.
-- **Green pipeline is not always green data.** The dbt notebook returned `success: False` after Silver errors, but the pipeline activity still showed success. Always check dbt logs and tests, not only pipeline color.
-- **Order matters after a reset.** If Bronze files or tables are missing or not yet visible, dbt only builds `dim_date` because it has no dependency. Confirm Bronze tables are visible to the Warehouse before blaming dbt.
-- **Fabric Warehouse constraints are metadata only.** Primary and foreign keys can be declared `NOT ENFORCED`, but there is no cascade delete. The pipeline is append and upsert based.
-- **Power BI enhanced PBIR is required.** The initial handcrafted legacy report format was ignored by Desktop. Enhanced PBIR with one `visual.json` per visual worked.
-- **Type formatting is part of the model.** Applying `R$ #,0.00` to money measures fixed currency signs across cards, axes and tooltips.
-- **GitHub integration needs the right token and path.** Fine-grained and classic GitHub tokens have different permission behaviour. The workspace also needed an existing folder path or the root. A fresh classic token with `repo` scope worked best for committing.
-- **DirectQuery keeps the report live.** Monthly loads appeared in the report without rebuilding or importing the dataset.
+- **Raw files and Delta tables are different zones.** Parquet files are the landing zone, while Delta tables are queryable, transactional and support MERGE. Both have a purpose.
+- **Control tables should have one job each.** The Warehouse watermark moves extraction forward, `control.bronze_batches` makes the raw-to-Delta step idempotent, and `olist.load_runs` audits source loads. Keeping them separate made the pipeline easier to debug and reset.
+- **Grain comes first.** Orders, items, payments and reviews are separate facts. Joining them together would multiply revenue. Keeping each fact at its own grain avoided fan-out.
+- **Keys do the matching.** Surrogate and natural keys must be understood before joining. `customer_id` joins facts to the customer dimension, while `customer_unique_id` groups the real person. `order_item_id` is a line inside an order, while `product_id` is the catalogue product.
+- **Idempotency must be tested.** Re-running a cutoff or an incremental load should write no duplicates and leave counts unchanged.
+- **Orchestration success is not enough.** Data quality tests and run logs are the real proof that a pipeline loaded the right data. Monitoring should watch data outcomes, not only activity status.
+- **Warehouse constraints are metadata only in Fabric.** Referential integrity, deletes and upserts must be designed in the ETL layer because foreign keys are not enforced and cascade delete is unavailable.
+- **Report design is part of data modelling.** The same Gold model became easier to use after the report was consolidated and measures were formatted for business users.
+- **DirectQuery keeps the report live.** As monthly loads arrived, the report reflected new Gold data without a separate import step.
 
 ---
 
