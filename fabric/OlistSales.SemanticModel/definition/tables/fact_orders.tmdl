@@ -1,0 +1,155 @@
+table fact_orders
+	lineageTag: 2f595e6e-6bf6-5d20-801a-f5b2494f68f9
+	sourceLineageTag: e999b6e5-9853-5ed1-9559-e57bca9cdb2b
+
+	measure 'Total Revenue' = SUM(fact_orders[revenue_amount])
+		formatString: R\$ #,0.00
+		lineageTag: c10fed05-36ea-5a9d-8078-0866b3d326bf
+		dataCategory: Uncategorized
+
+	measure 'Total Orders' = COUNTROWS(fact_orders)
+		formatString: 0
+		lineageTag: f39c42fc-4f95-5dfa-b2e7-f50f39d61555
+		dataCategory: Uncategorized
+
+	measure 'Avg Order Value' = DIVIDE([Total Revenue], [Total Orders])
+		formatString: R\$ #,0.00
+		lineageTag: 39372d7e-c4e1-5439-913a-03a5f1e3ad42
+		dataCategory: Uncategorized
+
+	measure 'Avg Delivery Days' = AVERAGE(fact_orders[delivery_days])
+		formatString: 0.0
+		lineageTag: 1de23b82-0d27-5dfa-963f-980d0fc2bd3c
+		dataCategory: Uncategorized
+
+	measure 'Unique Customers' = DISTINCTCOUNT(dim_customers[customer_unique_id])
+		formatString: 0
+		lineageTag: 8f0a1c2d-3e4f-5a6b-7c8d-9e0f1a2b3c4d
+		dataCategory: Uncategorized
+
+	measure 'Revenue per Customer' = DIVIDE([Total Revenue], [Unique Customers], 0)
+		formatString: R\$ #,0.00
+		lineageTag: 9a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d
+		dataCategory: Uncategorized
+
+	measure 'Customer Orders' =
+			
+			DISTINCTCOUNT(fact_orders[order_id])
+		formatString: 0
+		lineageTag: 5a39408c-a8ed-4fa6-b6eb-b07ef3181178
+
+	measure 'Customer Revenue' =
+			
+			SUM(fact_orders[revenue_amount])
+		formatString: "R"#,0.###############;-"R"#,0.###############;"R"#,0.###############
+		lineageTag: a22a09c4-5276-415a-9c02-58c9b7b71838
+
+		annotation PBI_FormatHint = {"currencyCulture":"en-ZA"}
+
+	column order_id
+		dataType: string
+		lineageTag: 0c740d66-c687-5026-b3dc-5ef315009ff7
+		summarizeBy: none
+		sourceColumn: order_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column customer_id
+		dataType: string
+		lineageTag: 38e1fbe7-2bb8-5639-849c-0ae30a49936b
+		summarizeBy: none
+		sourceColumn: customer_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column order_date_key
+		dataType: int64
+		lineageTag: 4d5e38dd-3ef9-58c0-b4e2-9c53a6131ef0
+		summarizeBy: none
+		sourceColumn: order_date_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: 2e483bf6-218c-5966-949c-c05774302e52
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column final_status
+		dataType: string
+		lineageTag: 039de33a-1516-5bd8-9c84-aae60af3f352
+		summarizeBy: none
+		sourceColumn: final_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column approved_at
+		dataType: dateTime
+		lineageTag: 47b96cfd-598e-501d-8772-38648ae84a81
+		summarizeBy: none
+		sourceColumn: approved_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column shipped_at
+		dataType: dateTime
+		lineageTag: aed99145-49cd-586e-bb18-bf2895622243
+		summarizeBy: none
+		sourceColumn: shipped_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column delivered_at
+		dataType: dateTime
+		lineageTag: f2410690-4056-51db-b593-19d9c1338832
+		summarizeBy: none
+		sourceColumn: delivered_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column estimated_delivery_at
+		dataType: dateTime
+		lineageTag: 9475fc17-1a03-5c0c-988b-fa1fe58ea2a2
+		summarizeBy: none
+		sourceColumn: estimated_delivery_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column item_total
+		dataType: decimal
+		lineageTag: 1f1e931b-ddb6-5a4d-a010-a4de5427322e
+		summarizeBy: sum
+		sourceColumn: item_total
+
+		annotation SummarizationSetBy = Automatic
+
+	column revenue_amount
+		dataType: decimal
+		lineageTag: 5fd2c9dc-a884-5d9b-88e9-a2f434682771
+		summarizeBy: sum
+		sourceColumn: revenue_amount
+
+		annotation SummarizationSetBy = Automatic
+
+	column delivery_days
+		dataType: int64
+		lineageTag: 809e7949-1f0d-5dae-9151-e36f9f6f654d
+		summarizeBy: sum
+		sourceColumn: delivery_days
+
+		annotation SummarizationSetBy = Automatic
+
+	partition fact_orders = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_fact_orders = Source{[Schema="gold",Item="fact_orders"]}[Data]
+				in
+				    gold_fact_orders
+
+	annotation PBI_ResultType = Table
+

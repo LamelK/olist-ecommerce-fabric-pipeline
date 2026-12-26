@@ -1,0 +1,47 @@
+table dim_sellers
+	lineageTag: 11c8c3e7-2e55-542a-b6c6-ef94d2371ea6
+	sourceLineageTag: c6992d3a-4974-5682-9615-02f88eab5bc6
+
+	column seller_id
+		dataType: string
+		lineageTag: 12c07729-fb76-52e2-920d-5a34fdf103df
+		summarizeBy: none
+		sourceColumn: seller_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column zip_code_prefix
+		dataType: string
+		lineageTag: e47edc5d-d3b1-5e76-b3e0-c8145278a1c2
+		summarizeBy: none
+		sourceColumn: zip_code_prefix
+
+		annotation SummarizationSetBy = Automatic
+
+	column city
+		dataType: string
+		lineageTag: 835abecd-0a17-530d-90d4-a514b499b9ec
+		summarizeBy: none
+		sourceColumn: city
+
+		annotation SummarizationSetBy = Automatic
+
+	column state
+		dataType: string
+		lineageTag: ce19558d-8b2f-57f3-9d77-81ab4c90c1af
+		summarizeBy: none
+		sourceColumn: state
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dim_sellers = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_dim_sellers = Source{[Schema="gold",Item="dim_sellers"]}[Data]
+				in
+				    gold_dim_sellers
+
+	annotation PBI_ResultType = Table
+

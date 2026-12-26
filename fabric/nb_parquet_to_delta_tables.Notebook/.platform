@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_parquet_to_delta_tables"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "ea8988b5-0de3-aae2-4d12-b5bef20a8380"
+  }
+}

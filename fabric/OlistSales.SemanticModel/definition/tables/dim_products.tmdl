@@ -1,0 +1,95 @@
+table dim_products
+	lineageTag: ac3ef7c1-d803-575e-900c-356d3551aec4
+	sourceLineageTag: 359ae041-c065-50b0-a8a5-5304032b5f40
+
+	column product_id
+		dataType: string
+		lineageTag: 51ecb8a8-de76-5f8e-b10f-c0c468f0e440
+		summarizeBy: none
+		sourceColumn: product_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column category_name
+		dataType: string
+		lineageTag: d6d74872-ddb6-5f26-9c6a-75064213376a
+		summarizeBy: none
+		sourceColumn: category_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column category_name_english
+		dataType: string
+		lineageTag: 83a38ff9-d585-5728-bbdb-591c9dffae11
+		summarizeBy: none
+		sourceColumn: category_name_english
+
+		annotation SummarizationSetBy = Automatic
+
+	column name_length
+		dataType: int64
+		lineageTag: a5351f3e-a849-5c91-8dee-9df56d6a992e
+		summarizeBy: sum
+		sourceColumn: name_length
+
+		annotation SummarizationSetBy = Automatic
+
+	column description_length
+		dataType: int64
+		lineageTag: bd9a3288-546a-53cf-a888-b979050c4738
+		summarizeBy: sum
+		sourceColumn: description_length
+
+		annotation SummarizationSetBy = Automatic
+
+	column photos_qty
+		dataType: int64
+		lineageTag: 930f9eae-5e14-50bb-a063-49fdddaa2598
+		summarizeBy: sum
+		sourceColumn: photos_qty
+
+		annotation SummarizationSetBy = Automatic
+
+	column weight_g
+		dataType: int64
+		lineageTag: 04e10f56-4d56-526c-baa4-4cbeb7045829
+		summarizeBy: sum
+		sourceColumn: weight_g
+
+		annotation SummarizationSetBy = Automatic
+
+	column length_cm
+		dataType: int64
+		lineageTag: 8402cb08-0c1d-58d1-b8bc-b46fadc40a09
+		summarizeBy: sum
+		sourceColumn: length_cm
+
+		annotation SummarizationSetBy = Automatic
+
+	column height_cm
+		dataType: int64
+		lineageTag: f6b49b8e-7c8b-5cc1-94ed-6bd6a1a4d1b4
+		summarizeBy: sum
+		sourceColumn: height_cm
+
+		annotation SummarizationSetBy = Automatic
+
+	column width_cm
+		dataType: int64
+		lineageTag: 4cdce49b-a947-5a39-b54f-3e1478a339d6
+		summarizeBy: sum
+		sourceColumn: width_cm
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dim_products = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_dim_products = Source{[Schema="gold",Item="dim_products"]}[Data]
+				in
+				    gold_dim_products
+
+	annotation PBI_ResultType = Table
+

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Warehouse",
+    "displayName": "olist_warehouse",
+    "description": "Centralised analytical warehouse for the Olist Brazilian e-commerce data engineering project. Stores curated, business-ready datasets structured using a dimensional model to support reporting, analysis, and Power BI dashboards. Built using Microsoft Fabric as part of a Bronze–Silver–Gold medallion architecture."
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "9dd0b68a-4723-90c9-4182-7e505c0ac290"
+  }
+}

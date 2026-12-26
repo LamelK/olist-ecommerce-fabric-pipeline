@@ -1,0 +1,132 @@
+table dim_date
+	lineageTag: 38d732c6-20b5-5365-a0a0-3029545ce607
+	sourceLineageTag: 9127044e-c5e1-5efa-810d-4461e59d87a0
+
+	measure 'Latest Reporting Month' =
+			
+			VAR LatestDateKey =
+			    MAX(fact_orders[order_date_key])
+			VAR LatestDate =
+			    LOOKUPVALUE(
+			        dim_date[full_date],
+			        dim_date[date_key], LatestDateKey
+			    )
+			RETURN
+			    FORMAT(LatestDate, "MMM yyyy")
+		lineageTag: 89652a28-4edb-4382-85dc-1bdf472aeacf
+
+	column date_key
+		dataType: int64
+		lineageTag: bd0d7303-5364-5866-a016-2fd2db434489
+		summarizeBy: none
+		sourceColumn: date_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column full_date
+		dataType: dateTime
+		lineageTag: 759a85b8-1995-5753-b465-99a798bdb5f0
+		summarizeBy: none
+		sourceColumn: full_date
+
+		annotation SummarizationSetBy = Automatic
+
+	column year
+		dataType: int64
+		lineageTag: 1340897a-c00b-58d4-a056-4f1b9c76af4a
+		summarizeBy: none
+		sourceColumn: year
+
+		annotation SummarizationSetBy = Automatic
+
+	column quarter
+		dataType: int64
+		lineageTag: b9c9e2b8-cddb-5011-a8c0-0a85ff75fb4c
+		summarizeBy: none
+		sourceColumn: quarter
+
+		annotation SummarizationSetBy = Automatic
+
+	column month
+		dataType: int64
+		lineageTag: d6358c21-146c-569c-b293-0bdb903d2176
+		summarizeBy: none
+		sourceColumn: month
+
+		annotation SummarizationSetBy = Automatic
+
+	column month_name
+		dataType: string
+		lineageTag: 85881925-102b-550d-8130-96c616e0c9cf
+		summarizeBy: none
+		sourceColumn: month_name
+		sortByColumn: month
+
+		changedProperty = SortByColumn
+
+		annotation SummarizationSetBy = Automatic
+
+	column day
+		dataType: int64
+		lineageTag: d7c275c8-2ebc-526a-9048-e795c668bb67
+		summarizeBy: none
+		sourceColumn: day
+
+		annotation SummarizationSetBy = Automatic
+
+	column day_of_week
+		dataType: int64
+		lineageTag: 1f638e51-f7ec-570f-ac7a-559d5f817e66
+		summarizeBy: none
+		sourceColumn: day_of_week
+
+		annotation SummarizationSetBy = Automatic
+
+	column day_name
+		dataType: string
+		lineageTag: fb58e6e8-1812-5f02-9edd-bb38eff082fd
+		summarizeBy: none
+		sourceColumn: day_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column is_weekend
+		dataType: int64
+		lineageTag: 2762d5a1-823b-5fa7-872d-65dec12ea133
+		summarizeBy: sum
+		sourceColumn: is_weekend
+
+		annotation SummarizationSetBy = Automatic
+
+	column YearMonth =
+			
+			YEAR(dim_date[full_date])
+			    & "-"
+			    & IF(MONTH(dim_date[full_date]) < 10, "0", "")
+			    & MONTH(dim_date[full_date])
+		lineageTag: fe2baca7-0fde-4887-8456-2131120b58db
+		summarizeBy: none
+
+		annotation SummarizationSetBy = Automatic
+
+	column YearMonthSort =
+			
+			YEAR(dim_date[full_date]) * 100
+			    + MONTH(dim_date[full_date])
+		formatString: 0
+		lineageTag: 636c19e8-dcc6-44f9-9918-c94513386172
+		summarizeBy: none
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dim_date = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_dim_date = Source{[Schema="gold",Item="dim_date"]}[Data]
+				in
+				    gold_dim_date
+
+	annotation PBI_ResultType = Table
+

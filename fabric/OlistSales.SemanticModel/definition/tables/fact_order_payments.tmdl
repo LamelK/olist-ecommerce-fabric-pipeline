@@ -1,0 +1,65 @@
+table fact_order_payments
+	lineageTag: a00d731d-f7ac-4d06-826f-b6ace4b5ce77
+	sourceLineageTag: d85ac9c5-6962-4000-8eb3-f9adbc92f63d
+
+	measure 'Total Payments' = SUM(fact_order_payments[payment_value])
+		formatString: R\$ #,0.00
+		lineageTag: a56d197c-ca45-4d4e-b111-7077873a3083
+		dataCategory: Uncategorized
+
+	measure 'Avg Installments' = AVERAGE(fact_order_payments[payment_installments])
+		formatString: 0.0
+		lineageTag: ab5239c6-4523-4c1d-9ac1-0798230e3d4d
+		dataCategory: Uncategorized
+
+	column order_id
+		dataType: string
+		lineageTag: c57ca31c-2cf9-46a2-bcdb-af4763bb4c6a
+		summarizeBy: none
+		sourceColumn: order_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column payment_sequential
+		dataType: int64
+		lineageTag: dd2113c2-2a95-4892-94d6-c51705a0604e
+		summarizeBy: none
+		sourceColumn: payment_sequential
+
+		annotation SummarizationSetBy = Automatic
+
+	column payment_type
+		dataType: string
+		lineageTag: c3d09c15-84e9-41a9-b3e4-5a111667926c
+		summarizeBy: none
+		sourceColumn: payment_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column payment_installments
+		dataType: int64
+		lineageTag: 1ee328b4-e265-464d-b729-099087200ad6
+		summarizeBy: none
+		sourceColumn: payment_installments
+
+		annotation SummarizationSetBy = Automatic
+
+	column payment_value
+		dataType: decimal
+		lineageTag: aeee833a-de26-452f-9eb7-e72e0795a532
+		summarizeBy: sum
+		sourceColumn: payment_value
+
+		annotation SummarizationSetBy = Automatic
+
+	partition fact_order_payments = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_fact_order_payments = Source{[Schema="gold",Item="fact_order_payments"]}[Data]
+				in
+				    gold_fact_order_payments
+
+	annotation PBI_ResultType = Table
+

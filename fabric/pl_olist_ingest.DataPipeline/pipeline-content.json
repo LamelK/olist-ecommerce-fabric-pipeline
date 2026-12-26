@@ -1,0 +1,439 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "type": "ForEach",
+        "typeProperties": {
+          "isSequential": true,
+          "items": {
+            "value": "@pipeline().parameters.table_names",
+            "type": "Expression"
+          },
+          "activities": [
+            {
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@greater(activity('LookupSourceCutoff').output.firstRow.source_load_date, activity('LookupControl').output.firstRow.last_successful_fabric_load_date)",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [
+                  {
+                    "type": "Copy",
+                    "typeProperties": {
+                      "source": {
+                        "type": "AzurePostgreSqlSource",
+                        "query": {
+                          "value": "SELECT * FROM olist.@{item()}\nWHERE updated_at >= '@{formatDateTime(addDays(activity('LookupControl').output.firstRow.last_successful_fabric_load_date, 1), 'yyyy-MM-dd')}'\n  AND updated_at < '@{formatDateTime(addDays(activity('LookupSourceCutoff').output.firstRow.source_load_date, 1), 'yyyy-MM-dd')}'",
+                          "type": "Expression"
+                        },
+                        "partitionOption": "None",
+                        "queryTimeout": "02:00:00",
+                        "datasetSettings": {
+                          "type": "AzurePostgreSqlTable",
+                          "version": "2.0",
+                          "schema": [],
+                          "externalReferences": {
+                            "connection": "18efbee9-5ea2-4a47-a8d4-a012f76a3ef9"
+                          },
+                          "annotations": []
+                        }
+                      },
+                      "sink": {
+                        "type": "ParquetSink",
+                        "formatSettings": {
+                          "type": "ParquetWriteSettings",
+                          "enableVertiParquet": true
+                        },
+                        "storeSettings": {
+                          "type": "AzureBlobStorageWriteSettings"
+                        },
+                        "datasetSettings": {
+                          "type": "Parquet",
+                          "typeProperties": {
+                            "location": {
+                              "type": "LakehouseLocation",
+                              "folderPath": {
+                                "value": "bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}",
+                                "type": "Expression"
+                              },
+                              "fileName": {
+                                "value": "@{item()}",
+                                "type": "Expression"
+                              }
+                            },
+                            "compressionCodec": "snappy"
+                          },
+                          "schema": [],
+                          "linkedService": {
+                            "name": "olist_lakehouse",
+                            "properties": {
+                              "type": "Lakehouse",
+                              "typeProperties": {
+                                "artifactId": "279b8972-ce47-bdf3-49e5-e02a119ebdc1",
+                                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                                "rootFolder": "Files"
+                              },
+                              "annotations": []
+                            }
+                          },
+                          "annotations": []
+                        }
+                      },
+                      "translator": {
+                        "type": "TabularTranslator",
+                        "typeConversion": true,
+                        "typeConversionSettings": {
+                          "allowDataTruncation": true,
+                          "treatBooleanAsNumber": false
+                        }
+                      },
+                      "enableStaging": false
+                    },
+                    "policy": {
+                      "timeout": "0.12:00:00",
+                      "retry": 0,
+                      "retryIntervalInSeconds": 30,
+                      "secureInput": false,
+                      "secureOutput": false
+                    },
+                    "name": "CopyTable",
+                    "description": "Ingest Data from from each table thats in the external source_database",
+                    "dependsOn": []
+                  }
+                ],
+                "ifFalseActivities": []
+              },
+              "name": "CheckNewMonth",
+              "dependsOn": []
+            }
+          ]
+        },
+        "name": "ForEachTbale",
+        "dependsOn": [
+          {
+            "activity": "LookupSourceCutoff",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Copy",
+        "typeProperties": {
+          "source": {
+            "type": "AzurePostgreSqlSource",
+            "query": "SELECT * FROM olist.category_translations",
+            "partitionOption": "None",
+            "queryTimeout": "02:00:00",
+            "datasetSettings": {
+              "type": "AzurePostgreSqlTable",
+              "version": "2.0",
+              "schema": [],
+              "externalReferences": {
+                "connection": "18efbee9-5ea2-4a47-a8d4-a012f76a3ef9"
+              },
+              "annotations": []
+            }
+          },
+          "sink": {
+            "type": "ParquetSink",
+            "formatSettings": {
+              "type": "ParquetWriteSettings",
+              "enableVertiParquet": true
+            },
+            "storeSettings": {
+              "type": "AzureBlobStorageWriteSettings"
+            },
+            "datasetSettings": {
+              "type": "Parquet",
+              "typeProperties": {
+                "location": {
+                  "type": "LakehouseLocation",
+                  "folderPath": {
+                    "value": "bronze/load_date=@{activity('LookupSourceCutoff').output.firstRow.source_load_date}",
+                    "type": "Expression"
+                  },
+                  "fileName": "category_translations"
+                },
+                "compressionCodec": "snappy"
+              },
+              "schema": [],
+              "linkedService": {
+                "name": "olist_lakehouse",
+                "properties": {
+                  "type": "Lakehouse",
+                  "typeProperties": {
+                    "artifactId": "279b8972-ce47-bdf3-49e5-e02a119ebdc1",
+                    "workspaceId": "00000000-0000-0000-0000-000000000000",
+                    "rootFolder": "Files"
+                  },
+                  "annotations": []
+                }
+              },
+              "annotations": []
+            }
+          },
+          "translator": {
+            "type": "TabularTranslator",
+            "typeConversion": true,
+            "typeConversionSettings": {
+              "allowDataTruncation": true,
+              "treatBooleanAsNumber": false
+            }
+          },
+          "enableStaging": false
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "CopyCategoryTranslations",
+        "dependsOn": [
+          {
+            "activity": "LookupSourceCutoff",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "DataWarehouseSource",
+            "partitionOption": "None",
+            "queryTimeout": "02:00:00"
+          },
+          "datasetSettings": {
+            "type": "DataWarehouseTable",
+            "typeProperties": {
+              "schema": "dbo",
+              "table": "pipeline_control"
+            },
+            "schema": [],
+            "linkedService": {
+              "name": "olist_warehouse",
+              "properties": {
+                "type": "DataWarehouse",
+                "typeProperties": {
+                  "artifactId": "9dd0b68a-4723-90c9-4182-7e505c0ac290",
+                  "endpoint": "3f4xu3t2w2hurcsv2ey2rm6sxq-yv6fth6rig3uphbxalcfhl33bm.datawarehouse.fabric.microsoft.com",
+                  "workspaceId": "00000000-0000-0000-0000-000000000000"
+                },
+                "annotations": []
+              }
+            },
+            "annotations": []
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "LookupControl",
+        "dependsOn": []
+      },
+      {
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "AzurePostgreSqlSource",
+            "query": "SELECT MAX(cutoff_date) AS source_load_date\nFROM olist.load_runs\nWHERE run_status = 'success'",
+            "partitionOption": "None",
+            "queryTimeout": "02:00:00"
+          },
+          "datasetSettings": {
+            "type": "AzurePostgreSqlTable",
+            "version": "2.0",
+            "schema": [],
+            "externalReferences": {
+              "connection": "18efbee9-5ea2-4a47-a8d4-a012f76a3ef9"
+            },
+            "annotations": []
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "LookupSourceCutoff",
+        "description": "The query reads the load_runs table (the list of loads the Python script did) and returns one date: the newest finished load.",
+        "dependsOn": [
+          {
+            "activity": "LookupControl",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Script",
+        "typeProperties": {
+          "scripts": [
+            {
+              "text": {
+                "value": "UPDATE pipeline_control\nSET last_successful_fabric_load_date = '@{activity('LookupSourceCutoff').output.firstRow.source_load_date}'\nWHERE pipeline_name = 'olist_ingest'",
+                "type": "Expression"
+              },
+              "type": "NonQuery"
+            }
+          ],
+          "scriptBlockExecutionTimeout": "02:00:00"
+        },
+        "linkedService": {
+          "name": "olist_warehouse",
+          "properties": {
+            "type": "DataWarehouse",
+            "typeProperties": {
+              "artifactId": "9dd0b68a-4723-90c9-4182-7e505c0ac290",
+              "endpoint": "3f4xu3t2w2hurcsv2ey2rm6sxq-yv6fth6rig3uphbxalcfhl33bm.datawarehouse.fabric.microsoft.com",
+              "workspaceId": "00000000-0000-0000-0000-000000000000"
+            },
+            "annotations": []
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "UpdateBronzeWatermark",
+        "dependsOn": [
+          {
+            "activity": "CreateBronzeDeltaTables",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "3e9b0366-9b13-8644-49c3-d0e857426717",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "cutoff": {
+              "value": {
+                "value": "@activity('LookupSourceCutoff').output.firstRow.source_load_date",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          },
+          "sessionTag": "sharespark"
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "FetchInflationIndex",
+        "dependsOn": [
+          {
+            "activity": "LookupSourceCutoff",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "TridentNotebook",
+        "typeProperties": {
+          "notebookId": "ea8988b5-0de3-aae2-4d12-b5bef20a8380",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "sessionTag": "sharespark"
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "CreateBronzeDeltaTables",
+        "dependsOn": [
+          {
+            "activity": "ForEachTbale",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          },
+          {
+            "activity": "CopyCategoryTranslations",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          },
+          {
+            "activity": "FetchInflationIndex",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "InvokePipeline",
+        "typeProperties": {
+          "parameters": {},
+          "waitOnCompletion": true,
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "pipelineId": "e39d301f-0ec0-9edb-4ef0-91350924f8ed",
+          "operationType": "InvokeFabricPipeline"
+        },
+        "externalReferences": {
+          "connection": "f3f9a9b3-dd45-4187-ba50-67840cef7060"
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "RunDbtBuild",
+        "dependsOn": [
+          {
+            "activity": "UpdateBronzeWatermark",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      }
+    ],
+    "parameters": {
+      "table_names": {
+        "type": "array",
+        "defaultValue": [
+          "orders",
+          "order_items",
+          "order_payments",
+          "order_reviews",
+          "customers",
+          "sellers",
+          "products"
+        ]
+      }
+    }
+  }
+}

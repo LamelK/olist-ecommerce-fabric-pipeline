@@ -1,0 +1,47 @@
+table dim_ipca
+	lineageTag: f40f6606-3e03-48b5-b5b4-d2322dd90853
+	sourceLineageTag: c56836d1-9200-47e4-a9e9-0b0afe7e9401
+
+	measure 'Latest IPCA Index' = CALCULATE(SUM(dim_ipca[ipca_index]), FILTER(ALL(dim_ipca), dim_ipca[month_key] = MAXX(ALL(dim_ipca), dim_ipca[month_key])))
+		formatString: #,0.00
+		lineageTag: 3db7176b-e2c1-4dc4-82a6-33c434b15502
+		dataCategory: Uncategorized
+
+	column month_key
+		dataType: int64
+		lineageTag: 728843a4-509d-4ecc-bed5-ed26022463e9
+		summarizeBy: none
+		sourceColumn: month_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column month
+		dataType: string
+		lineageTag: f33987c3-10e0-448a-8699-36dd290f7b3e
+		summarizeBy: none
+		sourceColumn: month
+		sortByColumn: month_key
+
+		changedProperty = SortByColumn
+
+		annotation SummarizationSetBy = Automatic
+
+	column ipca_index
+		dataType: decimal
+		lineageTag: 34212751-c6c0-4d1c-95d2-f5fcd8bbead6
+		summarizeBy: sum
+		sourceColumn: ipca_index
+
+		annotation SummarizationSetBy = Automatic
+
+	partition dim_ipca = m
+		mode: directQuery
+		source =
+				let
+				    Source = Sql.Database(FabricServer, FabricDatabase),
+				    gold_dim_ipca = Source{[Schema="gold",Item="dim_ipca"]}[Data]
+				in
+				    gold_dim_ipca
+
+	annotation PBI_ResultType = Table
+
