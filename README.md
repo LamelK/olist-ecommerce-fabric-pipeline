@@ -218,6 +218,10 @@ The output from the later monthly source loads:
 
 Growth in visible orders matches the monthly source loads: 14,940 at baseline, 27,582 at September, 32,213 at October, 39,757 at November and 45,430 at December.
 
+The source audit log `olist.load_runs` records every run. It shows the baseline and monthly loads all finishing with `run_status = success`, including the load for `2018-01-31` (run 8).
+
+![Source load audit log](docs/images/load-runs.png)
+
 Without `PG*` settings the script writes to local SQLite `data/local_operational.db`. With `.env` pointing at Azure PostgreSQL it writes to `olist-source-db`.
 
 ---
@@ -778,6 +782,7 @@ All screenshots live in [`docs/images/`](docs/images):
 | `source-load-2017-10-31.png` | Monthly source load output for October 2017 |
 | `source-load-2017-11-30.png` | Monthly source load output for November 2017 |
 | `source-load-2017-12-31.png` | Monthly source load output for December 2017 |
+| `load-runs.png` | `olist.load_runs` audit table showing successful baseline and monthly source loads |
 | `powerbi-overview-2017-09.png` | Power BI Overview after September 2017 load |
 | `powerbi-overview-2017-10.png` | Power BI Overview after October 2017 load |
 | `powerbi-overview-2017-11.png` | Power BI Overview after November 2017 load |
