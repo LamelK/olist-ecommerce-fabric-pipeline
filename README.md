@@ -13,8 +13,8 @@ The purpose of this project is to **reinforce data engineering concepts** and **
 3. [Architecture at a glance](#3-architecture-at-a-glance)
 4. [Repository structure](#4-repository-structure)
 5. [How the source was simulated](#5-how-the-source-was-simulated)
-6. [Ingestion from A to Z](#6-ingestion-from-a-to-z)
-7. [Watermarks and control tables](#7-watermarks-and-control-tables)
+6. [Watermarks and control tables first](#6-watermarks-and-control-tables-first)
+7. [Ingestion from A to Z](#7-ingestion-from-a-to-z)
 8. [dbt build: Silver and Gold](#8-dbt-build-silver-and-gold)
 9. [Data model, schemas and ERD](#9-data-model-schemas-and-erd)
 10. [Power BI report design](#10-power-bi-report-design)
@@ -22,8 +22,7 @@ The purpose of this project is to **reinforce data engineering concepts** and **
 12. [Validation and test evidence](#12-validation-and-test-evidence)
 13. [Lessons learned and engineering decisions](#13-lessons-learned-and-engineering-decisions)
 14. [Improvements and roadmap](#14-improvements-and-roadmap)
-15. [Screenshots used in this README](#15-screenshots-used-in-this-readme)
-16. [Data sources and attribution](#16-data-sources-and-attribution)
+15. [Data sources and attribution](#15-data-sources-and-attribution)
 
 ---
 
@@ -68,7 +67,6 @@ The business questions behind the report are:
 - What is the average order value and average delivery time?
 - How many real customers do we have and what is revenue per customer?
 - What does inflation (IPCA) look like over the same period?
-- In future: how do sales and delivery behave around national public holidays?
 
 The dataset is a static historical export. That creates the main data engineering problem: a real marketplace database changes over time, but a CSV export only shows one final state. To make the project realistic, the source was **simulated as a month-by-month operational database** before it entered Fabric.
 
@@ -226,13 +224,62 @@ Without `PG*` settings the script writes to local SQLite `data/local_operational
 
 ---
 
-## 6. Ingestion from A to Z
+## 6. Watermarks and control tables first
+
+Before walking through the pipeline, it helps to understand the three control records it reads and writes. They are separate on purpose.
+
+| Control | Location | Purpose |
+|---|---|---|
+| `dbo.pipeline_control` | Fabric Warehouse | Main Bronze extraction watermark. One row for `olist_ingest` with `last_successful_fabric_load_date`. It means the last month fully landed in Bronze |
+| `olist.load_runs` | Azure PostgreSQL | Audit of every simulated source load. Holds the source cutoff for each run and whether it succeeded. This is the source side of the comparison |
+| `control.bronze_batches` | `olist_lakehouse` | Batch bookkeeping for the raw-file-to-Delta step. One row per table and load date with row count and status. Not read by dbt or Power BI |
+| Silver self-watermark | Each `silver.<table>` | Each Silver model reads `MAX(load_date)` from its own target table and only processes newer Bronze partitions |
+| Gold | None by date | Gold reads Silver and MERGEs all rows by key on each dbt run. `dim_date` is rebuilt as a table |
+
+### 6.1 How the source cutoff is compared with the watermark
+
+The pipeline compares two dates before it copies any table:
+
+- `LookupControl` reads the Warehouse watermark `last_successful_fabric_load_date` (call it `W`).
+- `LookupSourceCutoff` reads the latest successful source cutoff from `olist.load_runs` (call it `S`).
+- Inside the per-table loop, `CheckNewMonth` evaluates `S > W`.
+
+If `S > W`, the source has a newer month than Bronze. For each table, `CopyTable` extracts only the rows changed in the new month window:
+
+```text
+updated_at >= W + 1 day
+updated_at <  S + 1 day
+```
+
+That means each table ingestion is driven by the same pair of dates: previous Warehouse watermark `W` and new source cutoff `S`. If `S` is not greater than `W`, nothing is copied. Once Bronze Delta tables succeed, `W` is updated to `S`, so the next run starts from the new month.
+
+`control.bronze_batches` does not decide extraction. It records what the Parquet-to-Delta notebook already merged, one row per table and `load_date`, with `row_count` and `status`. This keeps the raw-file-to-Delta step idempotent and auditable.
+
+Example main control table:
+
+![Warehouse pipeline control](docs/images/warehouse-pipeline-control.png)
+
+During development the pipeline was reset and replayed from scratch. This required clearing source tables, Bronze files and Delta tables, Bronze batch markers, Silver and Gold tables, and resetting the main watermark to `1900-01-01`.
+
+![Reset watermark](docs/images/reset-watermark.png)
+
+Why this separation matters:
+
+- The pipeline is rerunnable. A failure does not silently skip a month.
+- Bronze keeps history. Even though the PostgreSQL source overwrites rows, each monthly Bronze partition preserves what was extracted that month.
+- Silver is incremental without a shared task log because each table tracks its own last `load_date`.
+- Only Bronze uses `dbo.pipeline_control`. Silver uses its own target tables, and Gold does not use a date watermark.
+- Separate control tables can be reset independently, which is useful when rebuilding only part of the pipeline.
+
+---
+
+## 7. Ingestion from A to Z
 
 The main Fabric pipeline is `pl_olist_ingest` in workspace `olist-ecommerce-pipeline`.
 
 ![Fabric pipeline overview](docs/images/fabric-pipeline-overview.png)
 
-### 6.1 Step by step
+### 7.1 Step by step
 
 ```mermaid
 flowchart LR
@@ -249,7 +296,7 @@ flowchart LR
     I --> J["Invoke Pipeline: pl_olist_dbt_build<br/>dbt build Silver then Gold"]
 ```
 
-### 6.2 Lookups and watermark check
+### 7.2 Lookups and watermark check
 
 - `LookupControl` reads `dbo.pipeline_control.last_successful_fabric_load_date` from the Warehouse. This is the last month already loaded into Bronze.
 - `LookupSourceCutoff` reads the latest successful cutoff from PostgreSQL `olist.load_runs`.
@@ -257,7 +304,7 @@ flowchart LR
 
 ![Check new month condition](docs/images/check-new-month-condition.png)
 
-### 6.3 Raw ingestion lands as Parquet files
+### 7.3 Raw ingestion lands as Parquet files
 
 For each source table, `CopyTable` reads rows from `olist.<table>` where `updated_at` falls inside the new month window:
 
@@ -281,11 +328,11 @@ olist_lakehouse/Files/bronze/load_date=2017-06-30/ipca.json
 
 Each month gets its own `load_date=<cutoff>` folder. Parquet is columnar, compressed and fast to read. At this point the data is just files in OneLake.
 
-### 6.4 Fetch IPCA from the second source
+### 7.4 Fetch IPCA from the second source
 
 `nb_fetchipca` (`FetchInflationIndex`) is a Notebook activity in the same pipeline. It calls the IBGE SIDRA API (table 1737, variable 2266) for the cutoff month and writes `ipca.json` into the same Bronze load folder. This is the **multi-source feature**: the pipeline combines the simulated Olist source with an external official inflation source. No PostgreSQL replay is needed for IPCA because it does not depend on orders.
 
-### 6.5 Parquet becomes Delta tables
+### 7.5 Parquet becomes Delta tables
 
 `nb_parquet_to_delta_tables` (`CreateBronzeDeltaTables`) reads the raw Parquet files and `ipca.json`, then writes them into Delta tables in the lakehouse `bronze` schema:
 
@@ -309,7 +356,7 @@ The notebook also updates `control.bronze_batches`. Each row records one table f
 
 ![Bronze batches control](docs/images/control-bronze-batches.png)
 
-### 6.6 Update the watermark
+### 7.6 Update the watermark
 
 After the Delta notebook succeeds, the `UpdateBronzeWatermark` Script activity updates the Warehouse control table:
 
@@ -321,7 +368,7 @@ WHERE pipeline_name = 'olist_ingest';
 
 The watermark only moves after Bronze is safely written. If the notebook fails, the watermark stays on the old month and the pipeline can be retried.
 
-### 6.7 Start the dbt build
+### 7.7 Start the dbt build
 
 At the end, `Invoke Pipeline` calls `pl_olist_dbt_build`. That pipeline runs `dbt build` against `olist_warehouse`, creating and testing both Silver and Gold. This means one trigger of `pl_olist_ingest` moves data from PostgreSQL to files, to Delta, to Silver and Gold, ready for Power BI.
 
@@ -331,41 +378,11 @@ An example successful dbt build from development, after Bronze visibility was fi
 
 The final project grew to 18 models, 33 data tests and 9 sources, 51 total build nodes.
 
-### 6.8 dbt lineage
+### 7.8 dbt lineage
 
 `dbt docs generate` produced the documentation site and lineage graph. Green nodes are Bronze sources, and blue nodes are Silver and Gold models. Every Bronze source feeds its Silver model, and Silver feeds the Gold dimensions and facts. `dim_date` has no Bronze source because it is generated from a date range.
 
 ![dbt model lineage](docs/images/dbt-lineage.png)
-
----
-
-## 7. Watermarks and control tables
-
-There are several control mechanisms. They are intentionally separate.
-
-| Control | Location | Purpose |
-|---|---|---|
-| `dbo.pipeline_control` | Fabric Warehouse | Main Bronze extraction watermark. One row for `olist_ingest` with `last_successful_fabric_load_date`. Updated only after Bronze succeeds |
-| `control.bronze_batches` | `olist_lakehouse` | Tracks raw Bronze batches processed by `nb_parquet_to_delta_tables`, including IPCA merge rows. Not read by dbt or Power BI |
-| `olist.load_runs` | Azure PostgreSQL | Audit of every simulated source load. Used by `LookupSourceCutoff` to know the latest successful source month |
-| Silver self-watermark | Each `silver.<table>` | Each Silver model reads `MAX(load_date)` from its own target table and only processes newer Bronze partitions |
-| Gold | None by date | Gold reads Silver and MERGEs all rows by key on each dbt run. `dim_date` is rebuilt as a table |
-
-Example main control table:
-
-![Warehouse pipeline control](docs/images/warehouse-pipeline-control.png)
-
-During development the pipeline was reset and replayed from scratch. This required clearing source tables, Bronze files and Delta tables, Bronze batch markers, Silver and Gold tables, and resetting the main watermark to `1900-01-01`.
-
-![Reset watermark](docs/images/reset-watermark.png)
-
-Why this matters:
-
-- The pipeline is rerunnable. A failure does not silently skip a month.
-- Bronze keeps history. Even though the PostgreSQL source overwrites rows, each monthly Bronze partition preserves what was extracted that month.
-- Silver is incremental without a shared task log because each table tracks its own last `load_date`.
-- Only Bronze uses `dbo.pipeline_control`. Silver uses its own target tables, and Gold does not use a date watermark.
-- Separate control tables can be reset independently, which is useful when rebuilding only part of the pipeline.
 
 ---
 
@@ -668,12 +685,11 @@ What changed over time:
 
 ### 12.1 Source matching validation
 
-Before building Fabric, the three sources were checked row by row. Full evidence: [docs/source-matching-validation.md](docs/source-matching-validation.md).
+Before building Fabric, the Olist source and IPCA coverage were checked row by row. Full evidence: [docs/source-matching-validation.md](docs/source-matching-validation.md).
 
 | Check | Result |
 |---|---|
 | IBGE IPCA to Olist order months | 25 of 25 order months covered (100%) |
-| Nager.Date public holidays to Olist order dates | 100% date coverage; 2,029 orders (2.04%) fall on filtered national public holidays |
 | Olist `orders.order_id` | 99,441 rows, 99,441 distinct, valid primary key |
 | Olist `order_items` orphans | 0 orphan order IDs |
 | Olist sellers | 3,095 sellers, all have sales |
@@ -734,24 +750,11 @@ Silver and Gold counts matched, and `dbt build` completed with all models and te
 
 ## 14. Improvements and roadmap
 
-### Done
-
-- [x] Source selection and row-level validation
-- [x] Simulated PostgreSQL source with monthly as-of loads and audit log
-- [x] Azure Blob storage and Azure PostgreSQL setup
-- [x] Bronze pipeline: lookups, watermark check, Parquet copy, IPCA fetch, Delta tables, watermark update, batch control and dbt call
-- [x] Silver cleaning and incremental models with tests
-- [x] Gold star schema with dimensions, facts and tests
-- [x] Multi-source IPCA ingestion from IBGE SIDRA API
-- [x] Consolidated Power BI PBIP report with DirectQuery semantic model
-- [x] Month-by-month replay verified in the report from Sep to Dec 2017
-- [x] GitHub version control, cleaned repository and documented architecture
-
 ### Next improvements
 
 - [ ] **CI/CD:** add GitHub Actions to run dbt tests on pull requests, use Fabric deployment pipelines for dev/test/prod, and version environments cleanly.
 - [ ] **Automate source simulation:** currently the source load script is run by hand on the PC. Add a scheduled job or Azure Function with secure settings.
-- [ ] **Public holidays:** integrate Nager.Date API, filter to true national public holidays, add `is_holiday` and `holiday_name` to `dim_date`, and build holiday analysis in Power BI.
+- [ ] **Late-arriving and corrected records in Silver:** current Silver models assume chronological, forward-only monthly loads and filter with `MAX(load_date)` from each target table. A late-arriving or corrected historical row with an old `load_date` can be skipped. For production, identify affected keys from new Bronze batches, then pick the latest history across all Bronze for those keys, and track processed batches in an audit table. For small volumes, a full-dedup MERGE each run is simpler and safer.
 - [ ] **IPCA completeness and inflation adjustment:** keep every month loaded and add inflation-adjusted revenue measures with a documented base month.
 - [ ] **Optimise Gold incremental loads:** Gold currently reads all Silver rows and merges. Add a `load_date` or modified timestamp watermark for larger data volumes.
 - [ ] **Monitoring and alerts:** pipeline run history table, failure alerts to email or Teams, freshness checks and row-count anomaly checks. The hidden dbt failure showed why this matters.
@@ -763,35 +766,7 @@ Silver and Gold counts matched, and `dbt build` completed with all models and te
 
 ---
 
-## 15. Screenshots used in this README
-
-All screenshots live in [`docs/images/`](docs/images):
-
-| File | Shows |
-|---|---|
-| `fabric-workspace.png` | Fabric workspace items: environment, notebooks, lakehouse, warehouse, report, semantic model and pipelines |
-| `fabric-pipeline-overview.png` | `pl_olist_ingest` pipeline with lookups, copy, IPCA notebook, Delta notebook, watermark script and dbt call |
-| `check-new-month-condition.png` | `CheckNewMonth` condition comparing source cutoff and watermark |
-| `copy-query-expression.png` | Dynamic copy query filtering `updated_at` between previous watermark and source cutoff |
-| `lakehouse-bronze-files-and-tables.png` | `olist_lakehouse` with Bronze Parquet files and `bronze` Delta tables |
-| `control-bronze-batches.png` | `control.bronze_batches` rows with table name, load date, row count and success status |
-| `warehouse-pipeline-control.png` | `olist_warehouse.dbo.pipeline_control` with current watermark |
-| `reset-watermark.png` | Reset watermark SQL used for the full replay |
-| `dbt-build-summary.png` | Successful dbt build summary from an earlier development run |
-| `dbt-lineage.png` | dbt docs lineage graph showing Bronze sources to Silver models to Gold models |
-| `source-load-2017-10-31.png` | Monthly source load output for October 2017 |
-| `source-load-2017-11-30.png` | Monthly source load output for November 2017 |
-| `source-load-2017-12-31.png` | Monthly source load output for December 2017 |
-| `load-runs.png` | `olist.load_runs` audit table showing successful baseline and monthly source loads |
-| `powerbi-overview-2017-09.png` | Power BI Overview after September 2017 load |
-| `powerbi-overview-2017-10.png` | Power BI Overview after October 2017 load |
-| `powerbi-overview-2017-11.png` | Power BI Overview after November 2017 load |
-| `powerbi-overview-2017-12.png` | Power BI Overview after December 2017 load |
-
----
-
-## 16. Data sources and attribution
+## 15. Data sources and attribution
 
 - **Olist Brazilian E-Commerce dataset**, Olist and Kaggle: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
 - **IPCA inflation index**, Instituto Brasileiro de Geografia e Estatistica (IBGE), SIDRA table 1737, variable 2266: https://sidra.ibge.gov.br/tabela/1737
-- **Nager.Date public holidays API** (planned): https://date.nager.at/
