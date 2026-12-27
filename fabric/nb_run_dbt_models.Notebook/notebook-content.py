@@ -26,34 +26,72 @@
 
 # MARKDOWN ********************
 
-# # Generate and Export dbt Documentation
+# # Fabric Notebook – Run dbt and Generate Documentation
 # 
-# Downloads the latest dbt project from the GitHub `dev` branch, configures the Fabric Warehouse connection, and generates dbt documentation.
+# ## Purpose
 # 
-# ### Process
-# 1. Download and extract the dbt project from GitHub.
-# 2. Configure the Fabric Warehouse connection using Notebook authentication.
-# 3. Generate documentation using `dbt docs generate`.
-# 4. Package the generated documentation into a ZIP archive.
-# 5. Copy the ZIP archive to Lakehouse Files.
+# This notebook downloads the dbt project from GitHub, connects dbt to the Microsoft Fabric Warehouse, executes dbt models and tests, and generates documentation.
 # 
-# **Output:** `Files/dbt_docs.zip`
+# ## Process
+# 
+# ### 1. Download dbt Project
+# - Downloads the latest project from the GitHub `dev` branch.
+# - Extracts the project into `/tmp`.
+# - Identifies the project directory.
+# 
+# ### 2. Configure Fabric Connection
+# - Creates a `profiles.yml` configuration file.
+# - Configures dbt to connect to the `olist_warehouse` Fabric Warehouse.
+# - Uses Fabric Notebook authentication.
+# - Sets the default schema to `silver` and configures one execution thread.
+# 
+# ### 3. Execute dbt Build
+# - Initialises the dbt runner.
+# - Executes `dbt build` to build models and run associated tests.
+# - Displays the execution status of each resource.
+# - Reports the overall success or failure.
+# 
+# ### 4. Generate dbt Documentation
+# - Executes `dbt docs generate`.
+# - Generates documentation files containing model information and project metadata.
+# 
+# ### 5. Export Documentation
+# - Compresses the generated documentation files into a ZIP archive.
+# - Copies the archive into the Lakehouse Files directory.
+# 
+# **Output:**
+# `Files/dbt_docs.zip`
+# 
+# ## Overall Workflow
+# 
+# GitHub (`dev` branch) → Download dbt project → Configure Fabric connection → Run dbt build → Generate documentation → Export documentation to Lakehouse.
+
 
 # CELL ********************
 
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
 
-# Import required libraries
+# Import libraries required to download, extract and locate the dbt project.
 import requests, zipfile, io, glob
 
-# Download and extract the dbt project from the GitHub dev branch
+# Download and extract the dbt project from the GitHub dev branch.
 url = "https://github.com/LamelK/olist-ecommerce-fabric-pipeline/archive/refs/heads/dev.zip"
 z = zipfile.ZipFile(io.BytesIO(requests.get(url).content))
 z.extractall("/tmp")
 
-# Locate the extracted dbt project directory
+# Locate the extracted dbt project directory.
 project_dir = glob.glob("/tmp/olist-ecommerce-fabric-pipeline-*")[0]
 
-# Configure the dbt connection to the Fabric Warehouse
+# Configure the dbt connection to the Fabric Warehouse.
+#
+# The profile defines:
+#     server         - Fabric Warehouse SQL endpoint.
+#     database       - Target Warehouse.
+#     schema         - Default schema for dbt models.
+#     authentication - Fabric Notebook authentication.
+#     threads        - Number of concurrent dbt execution threads.
 profiles = """
 olist:
   target: fabric
@@ -67,10 +105,10 @@ olist:
       threads: 1
 """
 
-# Save the dbt connection profile
+# Save the dbt connection profile for dbt to use.
 open("/tmp/profiles.yml", "w").write(profiles)
 
-# Display the dbt project location
+# Display the dbt project location.
 print("project at:", project_dir)
 
 
@@ -83,27 +121,35 @@ print("project at:", project_dir)
 
 # CELL ********************
 
-# Import the dbt runner
+# =============================================================================
+# FUNCTION 1: EXECUTE DBT BUILD
+# =============================================================================
+
+# Import the dbt runner.
 from dbt.cli.main import dbtRunner
 
-# Initialise dbt
+# Initialise dbt.
 dbt = dbtRunner()
 
-# Run dbt build (models, tests and other selected resources)
+# Execute dbt build.
+#
+# This command:
+#     - Builds the selected dbt models.
+#     - Runs associated tests.
+#     - Executes other resources included in the build selection.
 res = dbt.invoke([
     "build",
     "--project-dir", project_dir,
     "--profiles-dir", "/tmp"
 ])
 
-# Display the execution status of each resource
+# Display the execution status of each resource.
 for r in res.result or []:
     print(r.node.name, r.status)
 
-# Display the overall execution result
+# Display the overall execution result.
 print("success:", res.success)
 print("exception:", res.exception)
-
 
 # METADATA ********************
 
@@ -114,17 +160,27 @@ print("exception:", res.exception)
 
 # CELL ********************
 
+# =============================================================================
+# FUNCTION 2: GENERATE DBT DOCUMENTATION
+# =============================================================================
+
+# Import the dbt runner.
 from dbt.cli.main import dbtRunner
 
+# Initialise dbt.
 dbt = dbtRunner()
 
-# Generate dbt documentation
+# Generate dbt documentation.
+#
+# This creates documentation files containing model information,
+# column metadata and project details.
 res = dbt.invoke([
     "docs", "generate",
     "--project-dir", project_dir,
     "--profiles-dir", "/tmp",
 ])
 
+# Display the documentation generation result.
 print("Success:", res.success)
 print("Exception:", res.exception)
 
@@ -137,39 +193,32 @@ print("Exception:", res.exception)
 
 # CELL ********************
 
+# =============================================================================
+# FUNCTION 3: EXPORT DBT DOCUMENTATION
+# =============================================================================
+
+# Import libraries required to manage and compress files.
 import os
 import shutil
 
-# Locate dbt documentation files
+# Locate the generated dbt documentation files.
 target_dir = os.path.join(project_dir, "target")
 zip_base = "/tmp/dbt_docs"
 zip_file = zip_base + ".zip"
 
-# Create ZIP archive
+# Remove an existing ZIP archive before creating a new one.
 if os.path.exists(zip_file):
     os.remove(zip_file)
 
+# Compress the generated documentation files into a ZIP archive.
 shutil.make_archive(zip_base, "zip", target_dir)
 
-# Copy ZIP to Lakehouse Files
+# Copy the documentation archive into the Lakehouse Files directory.
 dest = "/lakehouse/default/Files/dbt_docs.zip"
 shutil.copy(zip_file, dest)
 
+# Display the saved documentation location.
 print("Saved:", dest)
-
-# METADATA ********************
-
-# META {
-# META   "language": "python",
-# META   "language_group": "synapse_pyspark"
-# META }
-
-# CELL ********************
-
-path = "/lakehouse/default/Files/dbt_docs.zip"
-
-print("Exists:", notebookutils.fs.exists(path))
-print("Size:", notebookutils.fs.ls("/lakehouse/default/Files"))
 
 # METADATA ********************
 
