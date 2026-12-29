@@ -280,49 +280,6 @@
         ]
       },
       {
-        "type": "Script",
-        "typeProperties": {
-          "scripts": [
-            {
-              "text": {
-                "value": "UPDATE pipeline_control\nSET last_successful_fabric_load_date = '@{activity('LookupSourceCutoff').output.firstRow.source_load_date}'\nWHERE pipeline_name = 'olist_ingest'",
-                "type": "Expression"
-              },
-              "type": "NonQuery"
-            }
-          ],
-          "scriptBlockExecutionTimeout": "02:00:00"
-        },
-        "linkedService": {
-          "name": "olist_warehouse",
-          "properties": {
-            "type": "DataWarehouse",
-            "typeProperties": {
-              "artifactId": "9dd0b68a-4723-90c9-4182-7e505c0ac290",
-              "endpoint": "3f4xu3t2w2hurcsv2ey2rm6sxq-yv6fth6rig3uphbxalcfhl33bm.datawarehouse.fabric.microsoft.com",
-              "workspaceId": "00000000-0000-0000-0000-000000000000"
-            },
-            "annotations": []
-          }
-        },
-        "policy": {
-          "timeout": "0.12:00:00",
-          "retry": 0,
-          "retryIntervalInSeconds": 30,
-          "secureInput": false,
-          "secureOutput": false
-        },
-        "name": "UpdateBronzeWatermark",
-        "dependsOn": [
-          {
-            "activity": "CreateBronzeDeltaTables",
-            "dependencyConditions": [
-              "Succeeded"
-            ]
-          }
-        ]
-      },
-      {
         "type": "TridentNotebook",
         "typeProperties": {
           "notebookId": "3e9b0366-9b13-8644-49c3-d0e857426717",
@@ -413,7 +370,62 @@
         "name": "RunDbtBuild",
         "dependsOn": [
           {
-            "activity": "UpdateBronzeWatermark",
+            "activity": "Wait1",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "SqlServerStoredProcedure",
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_update_bronze_watermark]",
+          "storedProcedureParameters": {
+            "load_date": {
+              "value": "@activity('LookupSourceCutoff').output.firstRow.source_load_date",
+              "type": "String"
+            }
+          }
+        },
+        "linkedService": {
+          "name": "olist_warehouse",
+          "properties": {
+            "type": "DataWarehouse",
+            "typeProperties": {
+              "artifactId": "9dd0b68a-4723-90c9-4182-7e505c0ac290",
+              "endpoint": "3f4xu3t2w2hurcsv2ey2rm6sxq-yv6fth6rig3uphbxalcfhl33bm.datawarehouse.fabric.microsoft.com",
+              "workspaceId": "00000000-0000-0000-0000-000000000000"
+            },
+            "annotations": []
+          }
+        },
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureInput": false,
+          "secureOutput": false
+        },
+        "name": "UpdateBronzeWatermarkSP",
+        "dependsOn": [
+          {
+            "activity": "CreateBronzeDeltaTables",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Wait",
+        "typeProperties": {
+          "waitTimeInSeconds": 360
+        },
+        "name": "Wait1",
+        "dependsOn": [
+          {
+            "activity": "UpdateBronzeWatermarkSP",
             "dependencyConditions": [
               "Succeeded"
             ]

@@ -18,7 +18,7 @@
           "expanded": {
             "expr": {
               "Literal": {
-                "Value": "false"
+                "Value": "true"
               }
             }
           }
@@ -34,7 +34,7 @@
         {
           "name": "OlistTheme.json",
           "path": "OlistTheme.json",
-          "type": "CustomTheme"
+          "type": "Image"
         }
       ]
     }
