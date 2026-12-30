@@ -47,9 +47,10 @@ Microsoft Fabric concepts used:
 | Lakehouse | `olist_lakehouse` stores raw Bronze files and Bronze Delta tables |
 | Data Factory pipeline | `pl_olist_ingest` orchestrates ingestion and calls the dbt build pipeline |
 | Notebook | `nb_fetchipca`, `nb_parquet_to_delta_tables` and `nb_run_dbt_models` |
-| Warehouse | `olist_warehouse` stores Silver and Gold tables, plus `dbo.pipeline_control` |
+| Warehouse | `olist_warehouse` stores Silver and Gold tables, plus `dbo.pipeline_control` and the `dbo.usp_update_bronze_watermark` stored procedure |
 | dbt | 9 Silver models, 9 Gold models and 33 tests build and test both layers |
 | Power BI | PBIP report with a DirectQuery semantic model over Gold |
+| Stored procedure | `dbo.usp_update_bronze_watermark` in `olist_warehouse` runs the watermark `UPDATE`, called by the pipeline's Stored procedure activity |
 | Git and GitHub | Code and report definitions are version controlled |
 
 ---
@@ -89,7 +90,7 @@ flowchart TB
         BRONZE["Lakehouse Delta tables<br/>bronze.* + control.bronze_batches"]
         DBT["Child pipeline pl_olist_dbt_build<br/>dbt build"]
         WH["Warehouse olist_warehouse<br/>silver.* and gold.*"]
-        CTRL["Warehouse dbo.pipeline_control"]
+        CTRL["Warehouse dbo.pipeline_control + dbo.usp_update_bronze_watermark"]
         REPORT["Power BI PBIP report<br/>DirectQuery over gold.*"]
         PIPE --> FILES --> BRONZE
         PIPE --> CTRL
@@ -109,7 +110,7 @@ flowchart TB
 | `pl_olist_ingest` | Main Fabric pipeline: checks control tables, copies new data to Bronze files, turns files into Delta tables, updates the watermark and calls dbt |
 | `olist_lakehouse` | Stores Bronze files in `Files/bronze` and Bronze Delta tables in schema `bronze` |
 | `pl_olist_dbt_build` | Child pipeline that runs `dbt build` to create Silver and Gold |
-| `olist_warehouse` | Fabric Warehouse with `silver` and `gold` schemas and `dbo.pipeline_control` |
+| `olist_warehouse` | Fabric Warehouse with `silver` and `gold` schemas, `dbo.pipeline_control` and the `dbo.usp_update_bronze_watermark` stored procedure |
 | Power BI PBIP | Report and semantic model over the Gold star schema |
 | IBGE IPCA API | Extra source that fetches Brazil's monthly inflation index |
 
@@ -230,7 +231,7 @@ Before walking through the pipeline, it helps to understand the three control re
 
 | Control | Location | Purpose |
 |---|---|---|
-| `dbo.pipeline_control` | Fabric Warehouse | Main Bronze extraction watermark. One row for `olist_ingest` with `last_successful_fabric_load_date`. It means the last month fully landed in Bronze |
+| `dbo.pipeline_control` | Fabric Warehouse | Main Bronze extraction watermark. One row for `olist_ingest` with `last_successful_fabric_load_date`. It means the last month fully landed in Bronze. Updated by the stored procedure `dbo.usp_update_bronze_watermark` |
 | `olist.load_runs` | Azure PostgreSQL | Audit of every simulated source load. Holds the source cutoff for each run and whether it succeeded. This is the source side of the comparison |
 | `control.bronze_batches` | `olist_lakehouse` | Batch bookkeeping for the raw-file-to-Delta step. One row per table and load date with row count and status. Not read by dbt or Power BI |
 | Silver self-watermark | Each `silver.<table>` | Each Silver model reads `MAX(load_date)` from its own target table and only processes newer Bronze partitions |
@@ -292,7 +293,7 @@ flowchart LR
     E --> H["CreateBronzeDeltaTables notebook<br/>Parquet and JSON -> bronze Delta tables<br/>update control.bronze_batches"]
     F --> H
     G --> H
-    H --> I["Script: UpdateBronzeWatermark<br/>UPDATE dbo.pipeline_control"]
+    H --> I["Stored procedure: UpdateBronzeWatermarkSP<br/>EXEC dbo.usp_update_bronze_watermark"]
     I --> J["Invoke Pipeline: pl_olist_dbt_build<br/>dbt build Silver then Gold"]
 ```
 
@@ -350,6 +351,14 @@ bronze.ipca
 
 Delta adds a transaction log on top of Parquet. That gives reliable table writes, schema enforcement, time travel, partitions and MERGE support.
 
+This notebook is where **PySpark** does its work. It is a Python notebook that uses the Spark and Delta APIs rather than collecting the data into Python:
+
+- `spark.read.parquet(...)` reads each month's raw file folder into a Spark DataFrame.
+- `pyspark.sql.functions` (`F`) performs the light shaping: `F.to_date(F.lit(batch))` adds the partition column `load_date`, `F.col(...).cast("decimal(18,6)")` types the IPCA index, and `F.current_timestamp()` stamps `processed_at`.
+- `spark.catalog.tableExists(...)` checks whether a Bronze table already exists. The first run uses `df.write...format("delta").saveAsTable(...)` to create the table; later runs use `DeltaTable.forName(spark, name).alias("t").merge(df.alias("s"), condition)...execute()` to run an insert-only MERGE keyed on the table's natural key plus `load_date`, so earlier monthly snapshots are never overwritten.
+- The same PySpark + Delta MERGE pattern writes `control.bronze_batches`: `spark.createDataFrame(...)` for the batch row, `spark.table(...)`/`spark.sql("CREATE SCHEMA IF NOT EXISTS ...")` for schema setup and lookups, and `DeltaTable.forName(...).merge(...)` for the control upsert.
+- `notebookutils.fs.ls`, `notebookutils.fs.exists` and `notebookutils.fs.head` handle the file-landing side (discovering month folders, checking batch completeness, reading the `ipca.json` payload), and the batch loop then calls the PySpark functions above in chronological order.
+
 ![Lakehouse Bronze files and Delta tables](docs/images/lakehouse-bronze-files-and-tables.png)
 
 The notebook also updates `control.bronze_batches`. Each row records one table for one load date with `row_count` and `status`. This makes the raw-file-to-Delta step idempotent and auditable: a batch that already has a successful row is not merged twice. It is bookkeeping for Bronze only. dbt and Power BI do not read it.
@@ -358,13 +367,20 @@ The notebook also updates `control.bronze_batches`. Each row records one table f
 
 ### 7.6 Update the watermark
 
-After the Delta notebook succeeds, the `UpdateBronzeWatermark` Script activity updates the Warehouse control table:
+After the Delta notebook succeeds, the `UpdateBronzeWatermarkSP` **Stored procedure** activity calls `dbo.usp_update_bronze_watermark` in the Warehouse. The procedure runs the watermark update:
 
 ```sql
-UPDATE dbo.pipeline_control
-SET last_successful_fabric_load_date = '<new cutoff>'
-WHERE pipeline_name = 'olist_ingest';
+CREATE PROCEDURE dbo.usp_update_bronze_watermark
+    @load_date VARCHAR(10)
+AS
+BEGIN
+    UPDATE dbo.pipeline_control
+    SET last_successful_fabric_load_date = @load_date
+    WHERE pipeline_name = 'olist_ingest';
+END;
 ```
+
+The activity passes `@load_date = @activity('LookupSourceCutoff').output.firstRow.source_load_date`. Keeping the `UPDATE` inside a stored procedure makes it a reusable Warehouse object with a typed parameter rather than inline SQL in the pipeline.
 
 The watermark only moves after Bronze is safely written. If the notebook fails, the watermark stays on the old month and the pipeline can be retried.
 
@@ -596,7 +612,7 @@ The source PostgreSQL ERD is in [docs/local-db-schema.md](docs/local-db-schema.m
 | `olist_lakehouse` | `Files/bronze` | Raw Parquet files per `load_date=<cutoff>/<table>` and `ipca.json` |
 | `olist_lakehouse` | `bronze` | Delta tables: `orders`, `order_items`, `order_payments`, `order_reviews`, `customers`, `sellers`, `products`, `category_translations`, `ipca` |
 | `olist_lakehouse` | `control` | `bronze_batches` batch bookkeeping |
-| `olist_warehouse` | `dbo` | `pipeline_control` main extraction watermark |
+| `olist_warehouse` | `dbo` | `pipeline_control` main extraction watermark; stored procedure `usp_update_bronze_watermark` |
 | `olist_warehouse` | `silver` | 9 cleaned incremental tables listed in section 8.2 |
 | `olist_warehouse` | `gold` | 9 star schema tables listed in section 8.3 |
 | `olist-source-db` PostgreSQL | `olist` | 8 operational source tables plus `load_runs` audit table |
@@ -631,7 +647,7 @@ Money measures use the Brazilian real format `R$ #,0.00`. Charts have labelled a
 
 The report was rebuilt from the earlier three-page design (Overview, Customers, Payments and Reviews) into one consolidated page. The old day-of-week revenue chart and payment and review visuals were removed. Revenue trend got a currency sign, axes got titles, revenue by state moved to the main page, and top customers by revenue was added.
 
-Because the model is DirectQuery, each new monthly dbt load appears in the report without importing a new dataset.
+Because the model is DirectQuery, each new monthly dbt load appears in the report without importing a new dataset. There is also no semantic model refresh activity anywhere in the pipeline: DirectQuery queries the Warehouse `gold` tables at report time, so the dashboard reflects new Gold rows as soon as dbt finishes — no scheduled refresh, no "Refresh semantic model" step, and no Power BI dataset reload is needed after a monthly load.
 
 Known report follow-up:
 
@@ -642,6 +658,8 @@ Known report follow-up:
 ## 11. Month-by-month report evolution
 
 The pipeline was replayed month by month and the same DirectQuery report was checked after each load. This shows the report updating as new months arrive.
+
+Note that no semantic model refresh activity runs between loads. The dashboard updates on its own because DirectQuery queries the `gold` tables live — there is no refresh step to schedule or trigger after the pipeline finishes.
 
 | Report month | Latest Reporting Month | Total Revenue | Total Orders | Avg Order Value | Avg Delivery Days | Unique Customers | Revenue per Customer |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -683,20 +701,7 @@ What changed over time:
 
 ## 12. Validation and test evidence
 
-### 12.1 Source matching validation
-
-Before building Fabric, the Olist source and IPCA coverage were checked row by row. Full evidence: [docs/source-matching-validation.md](docs/source-matching-validation.md).
-
-| Check | Result |
-|---|---|
-| IBGE IPCA to Olist order months | 25 of 25 order months covered (100%) |
-| Olist `orders.order_id` | 99,441 rows, 99,441 distinct, valid primary key |
-| Olist `order_items` orphans | 0 orphan order IDs |
-| Olist sellers | 3,095 sellers, all have sales |
-
-Olist usable mass for trend analysis is January 2017 to August 2018. The first and last months have very few orders.
-
-### 12.2 Verified checkpoint at September 2017
+### 12.1 Verified checkpoint at September 2017
 
 At source cutoff `2017-09-30`:
 
@@ -714,14 +719,14 @@ At source cutoff `2017-09-30`:
 
 Silver and Gold counts matched, and `dbt build` completed with all models and tests green.
 
-### 12.3 dbt build tests
+### 12.2 dbt build tests
 
 - `dbt build` runs 18 models and 33 data tests, 51 total build nodes.
 - Silver tests: unique and not-null keys, relationship checks between orders, items, payments, reviews, products and sellers, plus IPCA month uniqueness.
 - Gold tests: unique and not-null dimension and fact keys, plus relationships from facts to dimensions and from child facts to `fact_orders`.
 - A successful development run after fixing Bronze visibility passed all 45 steps of that earlier version, as shown in the dbt screenshot above.
 
-### 12.4 Idempotency
+### 12.3 Idempotency
 
 - Re-running the same source cutoff writes 0 rows.
 - Re-running Silver incremental models does not duplicate rows because each merge key is unique and dedup keeps the latest `load_date`.
@@ -739,9 +744,10 @@ Silver and Gold counts matched, and `dbt build` completed with all models and te
 - **Keys do the matching.** Surrogate and natural keys must be understood before joining. `customer_id` joins facts to the customer dimension, while `customer_unique_id` groups the real person. `order_item_id` is a line inside an order, while `product_id` is the catalogue product.
 - **Idempotency must be tested.** Re-running a cutoff or an incremental load should write no duplicates and leave counts unchanged.
 - **Orchestration success is not enough.** Data quality tests and run logs are the real proof that a pipeline loaded the right data. Monitoring should watch data outcomes, not only activity status.
+- **Keep logic in the database, not in the pipeline.** The watermark `UPDATE` lives in `dbo.usp_update_bronze_watermark`, which the pipeline calls through a Stored procedure activity. That makes it a reusable Warehouse object with a typed `@load_date` parameter, versioned with the rest of the warehouse.
 - **Warehouse constraints are metadata only in Fabric.** Referential integrity, deletes and upserts must be designed in the ETL layer because foreign keys are not enforced and cascade delete is unavailable.
 - **Report design is part of data modelling.** The same Gold model became easier to use after the report was consolidated and measures were formatted for business users.
-- **DirectQuery keeps the report live.** As monthly loads arrived, the report reflected new Gold data without a separate import step.
+- **DirectQuery keeps the report live.** As monthly loads arrived, the report reflected new Gold data without a separate import step — and without any semantic model refresh activity in the pipeline, because DirectQuery reads the Warehouse tables directly whenever a visual queries them.
 
 ---
 
