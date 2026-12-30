@@ -83,7 +83,7 @@ table dim_products
 		annotation SummarizationSetBy = Automatic
 
 	partition dim_products = m
-		mode: directQuery
+		mode: import
 		source =
 				let
 				    Source = Sql.Database(FabricServer, FabricDatabase),

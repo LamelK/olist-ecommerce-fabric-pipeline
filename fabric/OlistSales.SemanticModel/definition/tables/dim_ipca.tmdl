@@ -35,7 +35,7 @@ table dim_ipca
 		annotation SummarizationSetBy = Automatic
 
 	partition dim_ipca = m
-		mode: directQuery
+		mode: import
 		source =
 				let
 				    Source = Sql.Database(FabricServer, FabricDatabase),

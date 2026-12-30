@@ -143,7 +143,7 @@ table fact_orders
 		annotation SummarizationSetBy = Automatic
 
 	partition fact_orders = m
-		mode: directQuery
+		mode: import
 		source =
 				let
 				    Source = Sql.Database(FabricServer, FabricDatabase),

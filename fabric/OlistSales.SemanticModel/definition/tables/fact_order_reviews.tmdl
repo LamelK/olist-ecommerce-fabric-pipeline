@@ -61,7 +61,7 @@ table fact_order_reviews
 		annotation SummarizationSetBy = Automatic
 
 	partition fact_order_reviews = m
-		mode: directQuery
+		mode: import
 		source =
 				let
 				    Source = Sql.Database(FabricServer, FabricDatabase),

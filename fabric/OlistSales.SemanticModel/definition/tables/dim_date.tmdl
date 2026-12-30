@@ -120,7 +120,7 @@ table dim_date
 		annotation SummarizationSetBy = Automatic
 
 	partition dim_date = m
-		mode: directQuery
+		mode: import
 		source =
 				let
 				    Source = Sql.Database(FabricServer, FabricDatabase),
