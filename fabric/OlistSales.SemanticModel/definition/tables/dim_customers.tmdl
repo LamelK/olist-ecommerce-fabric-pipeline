@@ -1,6 +1,5 @@
 table dim_customers
 	lineageTag: 0a3da299-4e68-5dfe-8b6d-ec4d2a5f721f
-	sourceLineageTag: 09916b2a-4114-5c63-b191-b62934d19deb
 
 	column customer_id
 		dataType: string

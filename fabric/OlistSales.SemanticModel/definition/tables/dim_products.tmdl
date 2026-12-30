@@ -1,6 +1,5 @@
 table dim_products
 	lineageTag: ac3ef7c1-d803-575e-900c-356d3551aec4
-	sourceLineageTag: 359ae041-c065-50b0-a8a5-5304032b5f40
 
 	column product_id
 		dataType: string

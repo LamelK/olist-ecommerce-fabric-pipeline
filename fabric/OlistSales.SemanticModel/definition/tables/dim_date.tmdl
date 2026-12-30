@@ -1,6 +1,5 @@
 table dim_date
 	lineageTag: 38d732c6-20b5-5365-a0a0-3029545ce607
-	sourceLineageTag: 9127044e-c5e1-5efa-810d-4461e59d87a0
 
 	measure 'Latest Reporting Month' =
 			
@@ -25,11 +24,14 @@ table dim_date
 
 	column full_date
 		dataType: dateTime
+		formatString: Long Date
 		lineageTag: 759a85b8-1995-5753-b465-99a798bdb5f0
 		summarizeBy: none
 		sourceColumn: full_date
 
 		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
 
 	column year
 		dataType: int64

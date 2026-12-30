@@ -1,6 +1,5 @@
 table fact_order_items
 	lineageTag: abb8d5e9-9edc-5777-ba47-f36700a5640b
-	sourceLineageTag: 1b56f845-e7fa-52a9-8901-c884d93fd447
 
 	measure 'Total Item Value' = SUM(fact_order_items[line_total])
 		formatString: R\$ #,0.00
@@ -40,28 +39,34 @@ table fact_order_items
 		annotation SummarizationSetBy = Automatic
 
 	column price
-		dataType: decimal
+		dataType: double
 		lineageTag: d8566676-08c0-5171-b09f-89b01ae1d6d7
 		summarizeBy: sum
 		sourceColumn: price
 
 		annotation SummarizationSetBy = Automatic
 
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
 	column freight_value
-		dataType: decimal
+		dataType: double
 		lineageTag: 1945149b-016b-5023-8242-1cd773f2c40e
 		summarizeBy: sum
 		sourceColumn: freight_value
 
 		annotation SummarizationSetBy = Automatic
 
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
 	column line_total
-		dataType: decimal
+		dataType: double
 		lineageTag: 8806efae-baf8-5f1e-ae6e-c349a05452bb
 		summarizeBy: sum
 		sourceColumn: line_total
 
 		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
 	partition fact_order_items = m
 		mode: import

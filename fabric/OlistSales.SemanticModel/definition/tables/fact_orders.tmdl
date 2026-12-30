@@ -1,6 +1,5 @@
 table fact_orders
 	lineageTag: 2f595e6e-6bf6-5d20-801a-f5b2494f68f9
-	sourceLineageTag: e999b6e5-9853-5ed1-9559-e57bca9cdb2b
 
 	measure 'Total Revenue' = SUM(fact_orders[revenue_amount])
 		formatString: R\$ #,0.00
@@ -119,20 +118,24 @@ table fact_orders
 		annotation SummarizationSetBy = Automatic
 
 	column item_total
-		dataType: decimal
+		dataType: double
 		lineageTag: 1f1e931b-ddb6-5a4d-a010-a4de5427322e
 		summarizeBy: sum
 		sourceColumn: item_total
 
 		annotation SummarizationSetBy = Automatic
 
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
 	column revenue_amount
-		dataType: decimal
+		dataType: double
 		lineageTag: 5fd2c9dc-a884-5d9b-88e9-a2f434682771
 		summarizeBy: sum
 		sourceColumn: revenue_amount
 
 		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
 	column delivery_days
 		dataType: int64

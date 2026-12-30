@@ -1,6 +1,5 @@
 table dim_ipca
 	lineageTag: f40f6606-3e03-48b5-b5b4-d2322dd90853
-	sourceLineageTag: c56836d1-9200-47e4-a9e9-0b0afe7e9401
 
 	measure 'Latest IPCA Index' = CALCULATE(SUM(dim_ipca[ipca_index]), FILTER(ALL(dim_ipca), dim_ipca[month_key] = MAXX(ALL(dim_ipca), dim_ipca[month_key])))
 		formatString: #,0.00
@@ -27,12 +26,14 @@ table dim_ipca
 		annotation SummarizationSetBy = Automatic
 
 	column ipca_index
-		dataType: decimal
+		dataType: double
 		lineageTag: 34212751-c6c0-4d1c-95d2-f5fcd8bbead6
 		summarizeBy: sum
 		sourceColumn: ipca_index
 
 		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
 	partition dim_ipca = m
 		mode: import

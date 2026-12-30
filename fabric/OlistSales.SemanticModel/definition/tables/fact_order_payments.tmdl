@@ -1,6 +1,5 @@
 table fact_order_payments
 	lineageTag: a00d731d-f7ac-4d06-826f-b6ace4b5ce77
-	sourceLineageTag: d85ac9c5-6962-4000-8eb3-f9adbc92f63d
 
 	measure 'Total Payments' = SUM(fact_order_payments[payment_value])
 		formatString: R\$ #,0.00
@@ -45,12 +44,14 @@ table fact_order_payments
 		annotation SummarizationSetBy = Automatic
 
 	column payment_value
-		dataType: decimal
+		dataType: double
 		lineageTag: aeee833a-de26-452f-9eb7-e72e0795a532
 		summarizeBy: sum
 		sourceColumn: payment_value
 
 		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
 
 	partition fact_order_payments = m
 		mode: import

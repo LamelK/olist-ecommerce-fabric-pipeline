@@ -1,6 +1,5 @@
 table fact_order_reviews
 	lineageTag: 95aaf8e3-e002-4f16-a7b1-db8c57003b21
-	sourceLineageTag: 0f163977-0100-4c7d-a986-10ed1db2ad9e
 
 	measure 'Total Reviews' = COUNTROWS(fact_order_reviews)
 		formatString: 0

@@ -1,6 +1,5 @@
 table dim_sellers
 	lineageTag: 11c8c3e7-2e55-542a-b6c6-ef94d2371ea6
-	sourceLineageTag: c6992d3a-4974-5682-9615-02f88eab5bc6
 
 	column seller_id
 		dataType: string
